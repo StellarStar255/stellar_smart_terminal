@@ -353,6 +353,19 @@ final class MenuTests: XCTestCase {
         XCTAssertTrue(favorites.waitForNonExistence(timeout: 3))
     }
 
+    func testGalleryPendingFrame() {
+        let app = launch(["-Gallery", "-PendingFrame"])
+        let first = app.images["输入区图片 1"].firstMatch
+        let last = app.images["输入区图片 3"].firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 4))
+        XCTAssertTrue(last.exists)
+        XCTAssertEqual(first.frame.minY, last.frame.minY, accuracy: 1)
+        XCTAssertLessThan(first.frame.maxX, last.frame.minX)
+        last.tap()
+        XCTAssertTrue(app.staticTexts["3 / 3"].waitForExistence(timeout: 4))
+        app.buttons["完成"].firstMatch.tap()
+    }
+
     func testGalleryInline() {
         let app = launch(["-Gallery", "-Inline"])
         for i in 1...2 {

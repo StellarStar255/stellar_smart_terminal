@@ -3612,6 +3612,11 @@ final class Link: ObservableObject {
         transmit(data, on: ws, binary: false)
     }
 
+    func pasteSelection(_ images: [Data], from origin: ComposerContext) {
+        guard acceptsSelection(origin) else { return }
+        sendPhotos(images, to: origin.menu.target, key: origin.key)
+    }
+
     func sendPhotos(_ images: [Data], to destination: String, key: DraftKey, oneOnly: Bool = false) {
         guard suspension == nil, !sending, key == composerDestination, destination == target, frozen == nil, !inputBusy, acceptsPhotos,
               target.utf8.count == 24, !images.isEmpty, images.count <= 6 else {

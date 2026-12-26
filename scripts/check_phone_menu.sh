@@ -114,12 +114,20 @@ extension Link {
                 colors = (1...5).map { [$0, 0x343147] }
                 cursor = screen?.utf16.count
             }
-            for color in [UIColor.systemBlue, UIColor.systemOrange] {
-                let sheet = UIGraphicsImageRenderer(size: CGSize(width: 260, height: 160)).image { ctx in
+            var palette = [UIColor.systemBlue, UIColor.systemOrange]
+            if ProcessInfo.processInfo.arguments.contains("-PendingFrame") {
+                screen = "Studio\n\n\n\n\n\n\n› [Image #1] [Image #2] "
+                colors = (3...7).map { [$0, 0x343147] }
+                cursor = screen?.utf16.count
+                palette.append(.systemGreen)
+            }
+            for color in palette {
+                let size = palette.count == 3 ? CGSize(width: 130, height: 280) : CGSize(width: 260, height: 160)
+                let sheet = UIGraphicsImageRenderer(size: size).image { ctx in
                     color.setFill()
-                    ctx.fill(CGRect(x: 0, y: 0, width: 260, height: 160))
+                    ctx.fill(CGRect(origin: .zero, size: size))
                     UIColor.white.setFill()
-                    ctx.cgContext.fillEllipse(in: CGRect(x: 90, y: 40, width: 80, height: 80))
+                    ctx.cgContext.fillEllipse(in: CGRect(x: size.width / 2 - 40, y: size.height / 2 - 40, width: 80, height: 80))
                 }
                 rememberPhoto(sheet.jpegData(compressionQuality: 0.9)!, id: UUID(), key: key)
             }

@@ -10,6 +10,7 @@ final class TerminalKeyboard: UITextView, UITextViewDelegate {
     var composingChanged: (Bool) -> Void = { _ in }
     var expectsDictation: () -> Bool = { UITextInputContext.current()?.isDictationInputExpected == true }
     private var pendingSpeech: Task<Void, Never>?
+    private var sustainedSpeech = false
     private var marking = false
     private(set) var composing = false
 
@@ -99,6 +100,7 @@ final class TerminalKeyboard: UITextView, UITextViewDelegate {
     func cancelSpeech() {
         guard let pendingSpeech else { return }
         pendingSpeech.cancel()
+        sustainedSpeech = false
         self.pendingSpeech = nil
         text = ""
         showComposition(false)
@@ -106,6 +108,7 @@ final class TerminalKeyboard: UITextView, UITextViewDelegate {
 
     private func finishSpeech() {
         pendingSpeech?.cancel()
+        sustainedSpeech = false
         pendingSpeech = nil
         consume(finishingSpeech: true)
     }
@@ -121,10 +124,17 @@ final class TerminalKeyboard: UITextView, UITextViewDelegate {
                 // consecutive quiet samples, resetting on any new edit or positive hint.
                 var quiet = 0
                 repeat {
-                    try await Task.sleep(for: .milliseconds(150))
-                    guard let self else { return }
-                    quiet = self.expectsDictation() ? 0 : quiet + 1
-                    if quiet == 5 {
+                    try await Task.sleep(for: .milliseconds(60))
+                    guard let self, !Task.isCancelled else { return }
+                    if self.expectsDictation() {
+                        self.sustainedSpeech = true
+                        quiet = 0
+                        continue
+                    }
+                    // A lone onset hint can disappear while UIKit starts recording.
+                    // Once recording persists across samples, settle edits promptly.
+                    quiet += 1
+                    if quiet >= (self.sustainedSpeech ? 4 : 12) {
                         self.finishSpeech()
                         return
                     }
@@ -250,7 +260,8 @@ struct TerminalSurface: UIViewRepresentable {
         // Use the actual TextKit line fragments so reflow above the prompt
         // cannot move an image over the input or over terminal output.
         private var tiles: [(id: UUID, image: UIImageView)] = []
-        private var previewRows: (first: Int, prompt: Int)?
+        private var previewRows: (first: Int, prompt: Int, marker: NSRange, aligned: Bool)?
+        private let recentLabel = UILabel()
         private var previewIDs: [UUID] = []
         private var previewDirty = true
 
@@ -262,19 +273,26 @@ struct TerminalSurface: UIViewRepresentable {
             previewRows = nil
             var active: [Link.PastedPhoto] = []
             if !photos.isEmpty, let offset, let text = output.text,
-               let slot = Self.previewSlot(in: text, cursor: offset), slot.count == photos.count {
-                previewRows = (slot.first, slot.prompt)
+               let slot = Self.previewSlot(in: text, cursor: offset) {
+                // Receipts and screen frames arrive independently. When counts
+                // differ, show a local gallery without assigning terminal numbers.
+                let aligned = slot.count == photos.count
+                let start = composerStart((slot.first, slot.prompt))
+                previewRows = (start, slot.prompt, slot.marker, aligned)
                 active = photos
             }
             var previous = tiles
             tiles = active.enumerated().map { i, photo in
                 if let index = previous.firstIndex(where: { $0.id == photo.id }) {
-                    return previous.remove(at: index)
+                    let tile = previous.remove(at: index)
+                    tile.image.accessibilityLabel = "输入区图片 \(i + 1)"
+                    return tile
                 }
                 let thumbnail = UIImageView()
                 thumbnail.contentMode = .scaleAspectFit
                 thumbnail.clipsToBounds = true
-                thumbnail.layer.cornerRadius = 5
+                thumbnail.layer.cornerRadius = 6
+                thumbnail.backgroundColor = UIColor.black.withAlphaComponent(0.18)
                 thumbnail.isAccessibilityElement = true
                 thumbnail.accessibilityLabel = "输入区图片 \(i + 1)"
                 insertSubview(thumbnail, belowSubview: bar)
@@ -290,7 +308,7 @@ struct TerminalSurface: UIViewRepresentable {
             setNeedsLayout()
         }
 
-        static func previewSlot(in text: String, cursor: Int) -> (first: Int, prompt: Int, count: Int)? {
+        static func previewSlot(in text: String, cursor: Int) -> (first: Int, prompt: Int, count: Int, marker: NSRange)? {
             let string = text as NSString
             guard cursor >= 0, cursor <= string.length else { return nil }
             var prompt = string.lineRange(for: NSRange(location: cursor, length: 0)).location
@@ -312,23 +330,53 @@ struct TerminalSurface: UIViewRepresentable {
                 guard string.substring(with: row).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { break }
                 first = row.location
             }
-            return first < prompt ? (first, prompt, matches.count) : nil
+            return first < prompt ? (first, prompt, matches.count, matches[0].range) : nil
+        }
+
+        private func composerStart(_ rows: (first: Int, prompt: Int)) -> Int {
+            var first = rows.first
+            // Exclude the blank separator above the colored composer.
+            if !rowColors.isEmpty {
+                let text = output.textStorage.string as NSString
+                let line = text.substring(to: rows.prompt).utf8.reduce(0) { $1 == 10 ? $0 + 1 : $0 }
+                var row = line - insertedBreaks.count(in: 0..<line)
+                if let color = rowColors[row] {
+                    first = rows.prompt
+                    while first > rows.first, row > 0, rowColors[row - 1] == color {
+                        first = text.lineRange(for: NSRange(location: first - 1, length: 1)).location
+                        row -= 1
+                    }
+                }
+            }
+            return first
         }
 
         private func layoutPreviews() {
+            recentLabel.isHidden = true
             guard let rows = previewRows, !tiles.isEmpty else { return }
             let layout = output.layoutManager
             func top(_ index: Int) -> CGFloat {
                 layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: index), effectiveRange: nil).minY
             }
             let bottom = top(rows.prompt)
-            let height = min(112, bottom - top(rows.first) - 6)
-            let width = min(116, (bounds.width - 12) / CGFloat(tiles.count) - 4)
+            let glyphs = layout.glyphRange(forCharacterRange: rows.marker, actualCharacterRange: nil)
+            let marker = layout.boundingRect(forGlyphRange: glyphs, in: output.textContainer)
+            let natural = rows.aligned && marker.minY < bottom + marker.height ? max(4, marker.minX) : 6
+            let left = natural + CGFloat(tiles.count) * 44 <= bounds.width ? natural : 4
+            let inset: CGFloat = rows.aligned ? 0 : 42
+            let gap: CGFloat = tiles.count > 6 ? 2 : 5
+            let width = min(max(60, marker.width), (bounds.width - left - inset - 4 + gap) / CGFloat(tiles.count) - gap)
+            let height = min(96, bottom - top(rows.first) - 10)
+            let hidden = height < 28 || width < 14
+            if !rows.aligned && !hidden {
+                recentLabel.frame = CGRect(x: left, y: bottom - height - 5, width: inset, height: height)
+                recentLabel.isHidden = false
+            }
             for (index, tile) in tiles.enumerated() {
-                tile.image.isHidden = height < 32 || width < 24
-                if !tile.image.isHidden {
-                    tile.image.frame = CGRect(x: 8 + CGFloat(index) * (width + 4), y: bottom - height - 3,
-                                              width: width, height: height)
+                tile.image.isHidden = hidden
+                if !hidden {
+                    tile.image.frame = CGRect(x: left + inset + CGFloat(index) * (width + gap),
+                                              y: bottom - height - 5, width: width, height: height)
                 }
             }
         }
@@ -411,6 +459,11 @@ struct TerminalSurface: UIViewRepresentable {
             addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(inspectRow(_:))))
             bar.backgroundColor = .systemOrange
             bar.isUserInteractionEnabled = false
+            recentLabel.text = "最近"
+            recentLabel.textColor = UIColor(white: 0.85, alpha: 1)
+            recentLabel.font = .systemFont(ofSize: 12)
+            recentLabel.isHidden = true
+            addSubview(recentLabel)
             addSubview(bar)
             addSubview(input)
         }

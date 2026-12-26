@@ -77,6 +77,28 @@ extension Link {
         }
         precondition(client.pastedPhotos.map(\.data) == (2..<14).map { Data([UInt8($0)]) })
         precondition(client.inlinePhotos.count == 12)
+        let surface = TerminalSurface.Surface()
+        surface.frame = CGRect(x: 0, y: 0, width: 300, height: 300)
+        for count in [1, 2, 3, 6, 12] {
+            let markers = (1...count).map { "[Image #\($0)]" }.joined(separator: " ")
+            let content = "Plum\n\n\n\n\n\n\n› " + markers
+            surface.render(content, colors: (3...7).map { [$0, 0x353445] }, cursor: content.utf16.count,
+                           size: 12, holdCaret: false, width: 300)
+            let local = Array(client.inlinePhotos.prefix(count))
+            surface.showPreviews(local)
+            surface.layoutIfNeeded()
+            let tiles = surface.subviews.compactMap { $0 as? UIImageView }.filter { !$0.isHidden }
+            precondition(tiles.count == count)
+            let layout = surface.output.layoutManager
+            func top(_ i: Int) -> CGFloat {
+                layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: i), effectiveRange: nil).minY
+            }
+            for (tile, photo) in zip(tiles, local) {
+                let rect = tile.frame
+                precondition(rect.minY >= top(7) && rect.maxY <= top(11) && rect.maxX <= 300)
+                precondition(surface.previewID(at: CGPoint(x: rect.midX, y: rect.midY)) == photo.id)
+            }
+        }
         client.finishPhotoInput()
         precondition(client.inlinePhotos.isEmpty && client.pastedPhotos.count == 12)
         let token = UUID()
@@ -823,7 +845,7 @@ extension Link {
         try? await Task.sleep(for: .milliseconds(450))
         precondition(keyboard.text == "花园" && committed.isEmpty && keys.isEmpty)
         dictating = false
-        await until(ticks: 30) { committed == ["花园"] }
+        await until(ticks: 10) { committed == ["花园"] }
         precondition(keyboard.text.isEmpty && keys.isEmpty)
         committed.removeAll()
         dictating = true
@@ -921,7 +943,8 @@ extension Link {
         precondition(deleted == nil)
         stage("rejected photo")
         let photo = Data("Maple".utf8)
-        sendPhotos([photo], to: target, key: composerDestination!)
+        let pickerSource = composerContext!
+        pasteSelection([photo], from: pickerSource)
         await until { !self.sending }
         precondition(!sentImage && retryPhoto == photo && pastedPhotos.isEmpty)
         type("Maple\nNotes", to: target)
@@ -964,7 +987,9 @@ extension Link {
         frozen = nil
         draft = "existing"
         type("Cedar\nNotes", to: target)
-        sendPhotos([photo, photo, photo], to: target, key: composerDestination!)
+        pasteSelection([photo], from: pickerSource)
+        precondition(!sending && currentBatch == nil)
+        pasteSelection([photo, photo, photo], from: composerContext!)
         await until { !self.sending }
         precondition(currentBatch?.completed == 1 && currentBatch?.remaining.count == 2)
         precondition(pastedPhotos.map(\.data) == [photo])

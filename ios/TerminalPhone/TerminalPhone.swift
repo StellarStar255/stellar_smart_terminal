@@ -1756,7 +1756,7 @@ struct Console: View {
                             showPastedPhotos()
                         }
                     }
-                    Button("照片或截图", systemImage: "photo") {
+                    Button("选择并粘贴照片或截图", systemImage: "photo") {
                         guard link.acceptsMenu(origin, allowed: !busy && link.composerContext != nil),
                               let context = link.composerContext, link.acceptsSelection(context) else { return }
                         typing = false
@@ -1872,12 +1872,12 @@ struct Console: View {
 
     private var attachment: some View {
         HStack {
-            if let imageData {
+            if imageData != nil {
                 if previews.count == 1 { previewButton(0, width: 68, height: 52) }
                 Text("\(previews.count) 张图片 → " + link.destinationLabel).font(.caption).lineLimit(2)
                 Spacer()
                 Button("移除") { link.discardPhoto(); clearAttachments() }
-                Button(link.retryPhoto == imageData ? "确认重发" : "发送图片") { if let imageKey { link.sendPhotos(previews, to: imageTarget, key: imageKey) } }
+                Button("确认重发") { if let imageKey { link.sendPhotos(previews, to: imageTarget, key: imageKey) } }
                     .buttonStyle(.bordered).disabled(imageKey == nil || imageKey != link.composerDestination || !link.acceptsPhotos || link.inputBusy || link.frozen != nil)
             } else if preparingImage {
                 ProgressView()
@@ -2338,8 +2338,8 @@ struct Console: View {
         presentedConsole
         .fullScreenCover(item: $gallery) { PhotoViewer($0) }
         .photosPicker(isPresented: $picking, selection: $photos, maxSelectionCount: 6, selectionBehavior: .ordered, matching: .images)
-        .task(id: photos) {
-            guard !photos.isEmpty, let origin = pickerOrigin, link.acceptsSelection(origin) else { return }
+        .task(id: picking ? [] : photos) {
+            guard !picking, !photos.isEmpty, let origin = pickerOrigin, link.acceptsSelection(origin) else { return }
             preparingImage = true
             link.sentImage = false
             link.error = ""
@@ -2355,9 +2355,12 @@ struct Console: View {
                     guard !Task.isCancelled, pickerOrigin == origin, link.acceptsSelection(origin) else { return }
                     prepared.append(encoded)
                 }
-                imageKey = origin.key
-                imageTarget = origin.menu.target
-                previews = prepared
+                // Consume this selection once. A failed receipt stays in the retry queue.
+                guard !Task.isCancelled, pickerOrigin == origin else { return }
+                pickerOrigin = nil
+                photos = []
+                preparingImage = false
+                link.pasteSelection(prepared, from: origin)
             } catch {
                 if !Task.isCancelled { link.error = "无法读取或压缩图片，请选择较小的照片"; clearAttachments() }
             }
