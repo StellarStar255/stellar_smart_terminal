@@ -191,57 +191,91 @@ def test_folder_waiting_for_layout_does_not_take_focus_back(explorer, monkeypatc
     assert tree.state() != tree.State.EditingState
 
 
-def check_rename_hit_area(tree, index):
+def check_rename_hit_area(tree, get_index):
+    index = get_index()
     tree.setCurrentIndex(index)
     tree.scrollTo(index)
     QApplication.processEvents()
+    index = get_index()
     rect = tree.visualRect(index)
     arrow = QPoint(rect.left() - tree.indentation() // 2, rect.center().y())
     name = QPoint(rect.left() + 12, rect.center().y())
     blank = QPoint(rect.right() - 5, rect.center().y())
     assert tree.indexAt(arrow) == index
     for _ in range(2):
+        index = get_index()
         expanded = tree.isExpanded(index)
         QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=name)
         assert tree._rename_timer.isActive()
         QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=arrow)
         assert tree.isExpanded(index) != expanded
         assert not tree._rename_timer.isActive()
+        if not expanded:
+            # QFileSystemModel populates the children asynchronously.
+            for _ in range(200):
+                if tree.model().rowCount(get_index()) > 0:
+                    break
+                QTest.qWait(10)
+            assert tree.model().rowCount(get_index()) > 0
+            leaf = tree.model().index(0, 0, get_index())
+            tree.setCurrentIndex(leaf)
+            row = tree.visualRect(leaf)
+            icon = QPoint(row.left() - tree.indentation() // 2, row.center().y())
+            assert tree.indexAt(icon) == leaf
+            QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=icon)
+            assert not tree._rename_timer.isActive()
+            tree.setCurrentIndex(get_index())
         QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=blank)
         assert not tree._rename_timer.isActive()
     QTest.qWait(QApplication.doubleClickInterval() + 120)
     assert tree.state() != tree.State.EditingState
 
-
-def test_only_name_click_schedules_rename(explorer):
-    app, host, panel, other, child = explorer
-    branch = child
-    (branch / 'leaf.txt').touch()
-    panel.set_root_path(str(child.parent))
-    QTest.qWait(120)
-    tree = panel.tree_view
-    for _ in range(100):
-        index = panel._proxy.mapFromSource(panel.model.index(str(branch)))
-        if index.isValid() and tree.indexAt(tree.visualRect(index).center()) == index and not panel.model.canFetchMore(panel.model.index(str(child.parent))):
+    QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=name)
+    for _ in range((QApplication.doubleClickInterval() + 1000) // 10):
+        if tree.state() == tree.State.EditingState:
             break
         QTest.qWait(10)
-    check_rename_hit_area(tree, index)
+    editor = tree.findChild(QLineEdit)
+    assert editor is not None and editor.isVisible()
+    assert editor.text() == get_index().data()
+    QTest.keyClick(editor, Qt.Key.Key_Escape)
+    assert tree.state() != tree.State.EditingState
+
+
+def test_only_name_click_schedules_rename(explorer):
+    _, _, panel, _, child = explorer
+    branch = child / 'garden'
+    branch.mkdir()
+    (branch / 'leaf.txt').touch()
+    tree = panel.tree_view
+
+    def get_index():
+        return panel._proxy.mapFromSource(panel.model.index(str(branch)))
+
+    for _ in range(200):
+        QTest.qWait(10)
+        index = get_index()
+        if index.isValid() and tree.visualRect(index).isValid():
+            break
+    check_rename_hit_area(tree, get_index)
 
 
 def test_remote_only_name_click_schedules_rename():
-    from PyQt6.QtWidgets import QTreeWidgetItem
-    from remote_explorer_widget import _RemoteTreeWidget, _RemoteItemDelegate, _ROLE_ENTRY
+    from types import SimpleNamespace
+    from remote_explorer_widget import _RemoteTreeWidget, _RemoteItemDelegate, RemoteExplorerPanel
     from ssh_session import RemoteEntry
     app = QApplication.instance() or QApplication([])
-    tree = _RemoteTreeWidget(None)
+    panel = SimpleNamespace()
+    tree = panel._tree = _RemoteTreeWidget(panel)
     tree.set_mark_colors("#222222", "#ffffff", "#aaaaaa", "#666666")
-    tree.setItemDelegate(_RemoteItemDelegate(None, tree))
-    folder = QTreeWidgetItem(tree, ['garden'])
-    folder.setData(0, _ROLE_ENTRY, RemoteEntry('garden', '/garden', True))
-    QTreeWidgetItem(folder, ['leaf.txt'])
+    tree.setItemDelegate(_RemoteItemDelegate(panel, tree))
+    folder = RemoteExplorerPanel._make_item(RemoteEntry('garden', '/garden', True))
+    folder.takeChildren()
+    folder.addChild(RemoteExplorerPanel._make_item(RemoteEntry('leaf.txt', '/garden/leaf.txt', False)))
+    tree.addTopLevelItem(folder)
     tree.show()
     try:
-        check_rename_hit_area(tree, tree.indexFromItem(folder))
+        check_rename_hit_area(tree, lambda: tree.indexFromItem(folder))
     finally:
         tree.close()
         tree.deleteLater()
