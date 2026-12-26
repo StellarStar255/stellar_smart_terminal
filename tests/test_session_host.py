@@ -2126,6 +2126,38 @@ def test_residual_recheck_ignores_reused_pid(home):
     assert h.check_remaining(sid) == ([(p.pid, p.name())], True)
 
 
+def test_attach_result_parent_deleted_during_retry_dialog():
+    from PyQt6.QtCore import QTimer
+    from PyQt6.QtWidgets import QWidget
+    from PyQt6 import sip
+    import session_ui as ui
+    app = application()
+    parent = QWidget()
+    retries = []
+    QTimer.singleShot(50, parent.deleteLater)
+    ui.batch_result(parent, 0, ['Unavailable'], 0, lambda: retries.append(True))
+    app.processEvents()
+    assert sip.isdeleted(parent)
+    assert not retries
+
+
+def test_attach_result_skips_closing_window(monkeypatch):
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QWidget
+    import session_ui as ui
+    app = application()
+    parent = QWidget()
+    results = []
+    monkeypatch.setattr(ui, 'locate', lambda *_: None)
+    monkeypatch.setattr(ui, 'batch_result', lambda *args: results.append(args))
+    ui.attach_group(parent, [dict(id='garden')])
+    parent._closing_in_progress = True
+    QTest.qWait(300)
+    parent.deleteLater()
+    app.processEvents()
+    assert not results
+
+
 def test_manager_attach_in_new_window(home, monkeypatch):
     from main_window import MainWindow
     from PyQt6.QtCore import QTimer

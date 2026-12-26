@@ -66,7 +66,7 @@ def choose(parent, ttl=host.DEFAULT_TTL):
     buttons.rejected.connect(dialog.reject)
     layout.addWidget(buttons)
     dialog.resize(390, 160)
-    return combo.currentData() if dialog.exec() else None
+    return combo.currentData() if dialog.exec() and not sip.isdeleted(dialog) else None
 
 
 def managed_backend(term):
@@ -1013,7 +1013,7 @@ def confirm_managed_close(win, panes, window=False):
     cancel = box.addButton(QMessageBox.StandardButton.Cancel)
     box.setDefaultButton(cancel)
     box.exec()
-    if [b for t in panes if (b := managed_backend(t))] != active:
+    if sip.isdeleted(box) or [b for t in panes if (b := managed_backend(t))] != active:
         return False
     if box.clickedButton() is end:
         for b in active:
@@ -1174,9 +1174,13 @@ def batch_result(parent, count, errors, skipped, retry, *, stopping=False):
         button = box.addButton(tr('重试失败项', 'Retry failed', 'Réessayer les échecs'), QMessageBox.ButtonRole.ActionRole)
         box.setDefaultButton(box.addButton(QMessageBox.StandardButton.Close))
         box.exec()
-        if box.clickedButton() == button:
-            retry()
+        # Closing the parent during exec() also destroys the message box.
+        if sip.isdeleted(box):
+            return
+        requested = box.clickedButton() == button
         box.deleteLater()
+        if requested and not getattr(parent, '_closing_in_progress', False):
+            retry()
 
 
 def renew(parent, sid, ttl, backend=None, *, lease=None, expected=None):
@@ -1287,7 +1291,10 @@ def choose_end_targets(parent, items, question):
     view.itemChanged.connect(lambda: stop.setEnabled(bool(checked())))
     stop.setEnabled(bool(checked()))
     dialog.resize(620, 360)
-    result = checked() if dialog.exec() else []
+    accepted = dialog.exec()
+    if sip.isdeleted(dialog):
+        return []
+    result = checked() if accepted else []
     dialog.deleteLater()
     return result
 
@@ -1330,7 +1337,7 @@ def attach_group(win, rows, skipped=0):
     until = time.monotonic() + 20
 
     def complete():
-        if sip.isdeleted(win):
+        if sip.isdeleted(win) or getattr(win, '_closing_in_progress', False):
             return
         failed = set()
         for sid, term in targets.items():
@@ -1671,7 +1678,8 @@ def manager(win, focus_sid=None):
         output.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
         QVBoxLayout(box).addWidget(output)
         box.exec()
-        box.deleteLater()
+        if not sip.isdeleted(box):
+            box.deleteLater()
 
     open_btn = action(tr('接管 / 定位', 'Attach / Locate', 'Reprendre / Localiser'), take, True)
     preview_btn = action(tr('预览', 'Preview', 'Aperçu'), preview)
@@ -2139,8 +2147,10 @@ def manager(win, focus_sid=None):
     finally:
         app._manager_sampling = False
         trigger = getattr(app, '_refresh_sessions', None)
-        if win and trigger:
+        if win and not sip.isdeleted(win) and trigger:
             trigger()
+    if sip.isdeleted(dialog):
+        return
     view = dict(grouped=grouped.isChecked(), size=[dialog.width(), dialog.height()],
                 widths=[tree.columnWidth(c) for c in range(tree.columnCount())],
                 column=tree.header().sortIndicatorSection(),

@@ -250,7 +250,7 @@ jobs:
       - name: Switch persistence on a running ConPTY
         env:
           QT_QPA_PLATFORM: windows
-        run: python -m pytest -q --timeout=60 --timeout-method=thread tests/test_session_host.py -k "switch_running or promotion_survives or ordinary_owner or legacy_host_never or split_handoff or background_tab_menu_switches or promotion_during_output or early_background_refresh or close_during_promotion or moved_pane"
+        run: python -m pytest -q --timeout=60 --timeout-method=thread tests/test_session_host.py -k "switch_running or promotion_survives or ordinary_owner or legacy_host_never or split_handoff or attach_result or background_tab_menu_switches or promotion_during_output or early_background_refresh or close_during_promotion or moved_pane"
       - name: Move a running ConPTY between nested panes
         run: |
           foreach ($backend in 'offscreen', 'windows') {

@@ -145,7 +145,10 @@ def test_only_explicit_action_can_hide(window, monkeypatch):
     assert COVER.name in dialog.findChild(QLabel).text()
     hide.assert_not_called()
     buttons[2].click()
-    QTest.qWait(800)
+    for _ in range(150):
+        if window.statusbar.currentMessage() == t('pointer.failed'):
+            break
+        QTest.qWait(20)
     hide.assert_called_once_with(window, point, COVER)
     assert window.statusbar.currentMessage() == t('pointer.failed')
 
