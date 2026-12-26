@@ -3336,3 +3336,20 @@ def test_input_program_tracks_foreground_only_with_control(share, monkeypatch):
     wait_for(lambda: "inputProgram" not in frames[-1])
     assert not writes
     phone.abort()
+
+
+def test_promote_preserves_only_existing_phone_target(share, monkeypatch):
+    dialog, _ = share
+    monkeypatch.setattr(mobile, "sharing_windows", lambda: [dialog])
+    owner, term, old = dialog.targets[dialog.primary]
+    other = object()
+    dialog.targets["other"] = (owner, term, other)
+    turn = term._phone_input = mobile.InputTurn(old, object(), True)
+    receipts = {}
+    term._phone_receipts = old, receipts
+    term._backend = object()
+    mobile.terminal_promoted(term, old)
+    assert dialog.target_valid(dialog.targets[dialog.primary])
+    assert dialog.targets["other"][2] is other
+    assert term._phone_input is turn and turn.backend is term._backend
+    assert term._phone_receipts[0] is term._backend and term._phone_receipts[1] is receipts

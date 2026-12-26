@@ -2673,6 +2673,8 @@ class TabSplitMixin:
         # 找到对应的标签页索引
         for idx, terminals in self.tab_terminals.items():
             if terminal in terminals:
+                from session_ui import mark_tab
+                mark_tab(self, idx)
                 # 检查是否所有终端都停止了
                 all_stopped = all(not t.is_running() for t in terminals)
                 if all_stopped:
@@ -3096,7 +3098,8 @@ class TabSplitMixin:
         """)
 
         from session_ui import populate
-        populate(menu, self, term=self._target_terminal_in_tab(self.tab_terminals.get(tab_index, [])))
+        terminals = self.tab_terminals.get(tab_index, [])
+        populate(menu, self, term=self._target_terminal_in_tab(terminals), panes=terminals)
         # 扩展为新窗口（等同拖出标签，但不需要手动拖拽）—— 放最上面，最常用
         detach_action = menu.addAction(t("tab.detach"))
         detach_action.setEnabled(self.tab_widget.count() > 1)
@@ -3144,7 +3147,6 @@ class TabSplitMixin:
 
         menu.addSeparator()
 
-        terminals = self.tab_terminals.get(tab_index, [])
         if len(terminals) == 1:
             terminals[0].add_output_marker_action(menu)
             terminals[0].add_independent_font_size_action(menu)

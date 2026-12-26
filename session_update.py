@@ -57,7 +57,7 @@ def describe(plan, compatible, reopen, *, quit_all=False):
     seen = set()
     stops = tr('将结束', 'Will stop', 'Arrêt')
     for term, backend, title in tasks:
-        if isinstance(backend, host.ManagedBackend):
+        if isinstance(backend, host.ManagedBackend) and not backend.ordinary:
             info = live.get(backend.sid, {})
             if not info.get('attached') or info.get('pid') != backend._child_pid:
                 raise ValueError(unknown)
@@ -129,6 +129,7 @@ def tracked_processes(plan):
     tasks, sessions = plan
     ids = {s[k] for s in sessions for k in ('host', 'pid')}
     ids.update(getattr(b, '_child_pid', None) for _, b, _ in tasks)
+    ids.update(getattr(b, "host_pid", None) for _, b, _ in tasks)
     tracked = set()
     for pid in ids:
         if not isinstance(pid, int) or pid <= 0:

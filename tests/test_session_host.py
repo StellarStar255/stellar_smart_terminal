@@ -2632,3 +2632,328 @@ def test_late_refresh_after_poll_owner_destroyed(monkeypatch):
     refresh()
     QTest.qWait(100)
     assert calls == []
+
+
+@pytest.mark.parametrize('rollback', [False, True])
+@pytest.mark.parametrize('prehosted', [False, True])
+def test_switch_running_terminal(home, monkeypatch, rollback, prehosted):
+    from main_window import MainWindow
+    from PyQt6.QtWidgets import QMenu
+    import session_ui as ui
+    app = application()
+    win = MainWindow()
+    win.show()
+    term = win.terminal
+    errors = []
+    monkeypatch.setattr(ui.QMessageBox, 'warning', lambda *args: errors.append(args[-1]))
+    monkeypatch.setattr(ui, 'choose', lambda *args: 1800)
+    original = h.ManagedBackend.__init__
+
+    def init(self, **kwargs):
+        original(self, **dict(kwargs, tray=False))
+    monkeypatch.setattr(h.ManagedBackend, '__init__', init)
+
+    def click():
+        menu = QMenu(win)
+        ui.populate(menu, win, term=term)
+        menu.actions()[0].trigger()
+        wait(lambda: not getattr(term, '_switching_host', False), app)
+
+    def displayed(word):
+        return word in ''.join(term.screen.display)
+
+    try:
+        term.start_process([sys.executable, '-u', '-c',
+                            'print("orchard"); a=input(); print("fruit-"+a); input(); print("ripe"); input()'],
+                           cwd=home, managed=dict(ordinary=True) if prehosted else None)
+        wait(lambda: term.is_running() and not term.is_starting() and displayed("orchard"), app)
+        old = term._backend
+        pid = old._child_pid
+        assert not list(h.sessions())
+        with monkeypatch.context() as patch:
+            patch.setattr(ui, 'choose', lambda *args: None)
+            click()
+            assert term._backend is old and not ui.managed_backend(term)
+        if rollback:
+            with monkeypatch.context() as patch:
+                if isinstance(old, h.ManagedBackend):
+                    patch.setattr(h, 'reserve_session', lambda *a, **kw: (_ for _ in ()).throw(OSError('busy')))
+                else:
+                    patch.setattr(h.ManagedBackend, 'transmit', lambda *args: False)
+                click()
+            assert errors and term._backend is old and old.is_running
+            assert old.write(b'pear\r')
+            wait(lambda: displayed('fruit-pear'), app)
+            return
+        assert old.write(b'pe')
+        click()
+        assert not errors, errors
+        backend = ui.managed_backend(term)
+        assert backend and backend._child_pid == pid
+        assert backend.write(b'ar\r')
+        wait(lambda: displayed('fruit-pear'), app)
+        for _ in range(4):
+            click()
+            assert not backend.keep and win.tab_widget.tabIcon(0).isNull()
+            assert not list(h.sessions())
+            click()
+            assert backend.keep and not win.tab_widget.tabIcon(0).isNull()
+        assert not errors, errors
+        assert backend.write(b'go\r')
+        wait(lambda: displayed('ripe'), app)
+        term.cleanup()
+        wait(lambda: not h.request(backend.sid, 'status')['attached'], app)
+        win._add_new_tab(tab_cwd=home)
+        term = win.terminal
+        ui.attach(term, h.request(backend.sid, 'status'))
+        wait(lambda: term.is_running() and not term.is_starting(), app)
+        assert term._backend._child_pid == pid
+        assert displayed('orchard') and displayed('fruit-pear') and displayed('ripe')
+        click()
+        term.cleanup()
+        wait(lambda: not psutil.pid_exists(pid), app)
+    finally:
+        term.stop_process()
+        win.hide()
+        win.deleteLater()
+        app.processEvents()
+
+
+def test_promotion_survives_gui_exit(home):
+    code = r'''
+import os, sys, time
+from PyQt6.QtWidgets import QApplication
+from main_window import MainWindow
+import session_ui as ui
+import session_host as h
+
+app = QApplication([])
+win = MainWindow()
+win.show()
+term = win.terminal
+ui.choose = lambda *args: 7200
+ui.QMessageBox.warning = lambda *args: print(args[-1], flush=True)
+init = h.ManagedBackend.__init__
+def without_tray(self, **kw):
+    init(self, **dict(kw, tray=False))
+h.ManagedBackend.__init__ = without_tray
+def wait(condition):
+    until = time.monotonic() + 10
+    while not condition():
+        assert time.monotonic() < until
+        app.processEvents()
+        time.sleep(.01)
+term.start_process([sys.executable, '-u', '-c',
+                    'print("planted"); print("growing-"+input()); input()'], cwd=sys.argv[1])
+wait(lambda: term.is_running() and not term.is_starting() and "planted" in ''.join(term.screen.display))
+print("PID", term._backend._child_pid, flush=True)
+ui.enable_persistence(win, term, term._backend)
+wait(lambda: ui.managed_backend(term) is not None)
+term.cleanup()
+os._exit(0)
+'''
+    result = subprocess.run([sys.executable, '-c', code, home], cwd=os.path.dirname(h.__file__),
+                            timeout=30, capture_output=True, text=True, check=True,
+                            env=dict(os.environ, QT_QPA_PLATFORM='offscreen', STELLAR_DATA_DIR=home))
+    pid = int(next(s for s in result.stdout.splitlines() if s.startswith('PID ')).split()[1])
+    wait(lambda: any(not s.get('attached', True) for s in h.sessions()))
+    info, = h.sessions()
+    b = h.ManagedBackend(sid=info['id'])
+    assert b.start([], home, 80, 24), b.start_error
+    try:
+        assert b._child_pid == pid
+        assert 'planted' in ''.join(restore(b.initial, 80, 24)[0].display)
+        output = bytearray()
+        b.on_output = output.extend
+        b.listen()
+        assert b.write(b'oak\r')
+        wait(lambda: b'growing-oak' in output)
+    finally:
+        b.stop()
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='Unix PTY byte handoff')
+@pytest.mark.parametrize('parse_in_reader', [True, False])
+def test_split_handoff_mid_sequence(home, monkeypatch, parse_in_reader):
+    from main_window import MainWindow
+    from terminal_widget import TerminalWidget
+    from unittest.mock import patch
+    import session_ui as ui
+    import pane_layout
+    app = application()
+    monkeypatch.setattr(TerminalWidget, 'PARSE_ON_READER_THREAD', parse_in_reader)
+    win = MainWindow()
+    win.show()
+    app.processEvents()
+    with patch.object(win, '_start_split_process'):
+        win._split_current_tab()
+    other, term = pane_layout.workspace_panes(win.tab_widget.widget(0))
+    errors = []
+    monkeypatch.setattr(ui.QMessageBox, 'warning', lambda *args: errors.append(args[-1]))
+    monkeypatch.setattr(ui, 'choose', lambda *args: 0)
+    code = r'''
+import os, tty
+tty.setraw(0)
+os.write(1, b"grove\x1b[?1049h\x1b[Hleaf\x1b[32m\xe6")
+os.read(0, 1)
+os.write(1, b"\xa0\x91\x1b[0m")
+os.read(0, 1)
+os.write(1, b"\x1b[?1049l")
+'''
+    try:
+        other.start_process([sys.executable, '-c', 'input()'], cwd=home)
+        term.start_process([sys.executable, '-u', '-c', code], cwd=home)
+        wait(lambda: other.is_running() and 'leaf' in ''.join(term.screen.display), app)
+        untouched = other._backend
+        pid = term._backend._child_pid
+        from PyQt6.QtWidgets import QMenu
+        menu = QMenu(win)
+        ui.populate(menu, win, term=other, panes=[other, term])
+        actions = menu.actions()[0].menu().actions()
+        assert len(actions) == 2
+        actions[1].trigger()
+        wait(lambda: not term._switching_host, app)
+        assert not errors, errors
+        assert term._backend._child_pid == pid and term._backend.ttl == 0
+        assert other._backend is untouched and not ui.managed_backend(other)
+        assert term._backend.write(b'x')
+        wait(lambda: 'leaf树' in ''.join(term.screen.display), app)
+        assert 'leaf树' in ''.join(h.request(term._backend.sid, 'preview')['lines'])
+        sid = term._backend.sid
+        assert term._backend.write(b'x')
+        wait(lambda: not term.is_running() and 'grove' in ''.join(term.screen.display), app)
+        wait(lambda: win.tab_widget.tabIcon(0).isNull(), app)
+        wait(lambda: any(row['id'] == sid and row['outcome'] == 'completed'
+                         for row in h.recent_exits()), app)
+    finally:
+        term.stop_process()
+        other.stop_process()
+        win.hide()
+        win.deleteLater()
+        app.processEvents()
+
+
+def test_ordinary_owner_uses_capacity_only_while_persistent(home, monkeypatch):
+    import app_config
+    monkeypatch.setattr(app_config, 'read_config', lambda: {'session_limit': 1})
+    other = launch(home)
+    b = h.ManagedBackend(ordinary=True, tray=False)
+    try:
+        assert b.start([sys.executable, '-c', 'input()'], home, 80, 24)
+        b.listen()
+        pid = b._child_pid
+        assert [row['id'] for row in h.sessions()] == [other.sid]
+        with pytest.raises(OSError, match="limit"):
+            b.set_persistence(0)
+        assert b.is_running and not b.keep
+        other.set_persistence(None)
+        assert not list(h.sessions())
+        b.set_persistence(7200)
+        assert h.request(b.sid, 'status')['pid'] == pid
+        b.stop(detach=True)
+        wait(lambda: not h.request(b.sid, 'status')['attached'])
+        assert h.request(b.sid, 'status')['ttl'] == 7200
+    finally:
+        b.stop()
+        other.stop()
+
+
+def test_legacy_host_never_receives_unknown_toggle(monkeypatch):
+    b = h.ManagedBackend()
+    monkeypatch.setattr(b, 'transmit', lambda packet: pytest.fail(repr(packet)))
+    with pytest.raises(OSError):
+        b.set_persistence(7200)
+
+
+def test_background_tab_menu_switches_only_clicked_process(home, monkeypatch):
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtCore import Qt, QTimer
+    from PyQt6.QtWidgets import QDialog, QMenu
+    from main_window import MainWindow
+    import session_ui as ui
+    app = application()
+    win = MainWindow()
+    win.show()
+    first = win.terminal
+    win._add_new_tab(tab_cwd=home)
+    second = win.terminal
+    errors = []
+    monkeypatch.setattr(ui.QMessageBox, 'warning', lambda *args: errors.append(args[-1]))
+
+    def click_top_action():
+        menu = app.activePopupWidget()
+        if not isinstance(menu, QMenu):
+            errors.append("No tab menu")
+            return
+        QTest.mouseClick(menu, Qt.MouseButton.LeftButton,
+                         pos=menu.actionGeometry(menu.actions()[0]).center())
+
+    def confirm_duration():
+        dialog = app.activeModalWidget()
+        if isinstance(dialog, QDialog):
+            dialog.accept()
+        else:
+            errors.append("No duration dialog")
+
+    try:
+        for term in (first, second):
+            term.start_process([sys.executable, '-c', 'input()'], cwd=home)
+        wait(lambda: all(t.is_running() and not t.is_starting() for t in (first, second)), app)
+        pid = first._backend._child_pid
+        untouched = second._backend
+        for keep in (True, False):
+            QTimer.singleShot(100, click_top_action)
+            if keep:
+                QTimer.singleShot(300, confirm_duration)
+            bar = win.tab_widget.tabBar()
+            bar.customContextMenuRequested.emit(bar.tabRect(0).center())
+            wait(lambda: not getattr(first, '_switching_host', False), app)
+            assert not errors, errors
+            assert bool(ui.managed_backend(first)) == keep
+            assert win.tab_widget.currentIndex() == 1
+            assert first._backend._child_pid == pid
+            assert second._backend is untouched and not ui.managed_backend(second)
+    finally:
+        first.stop_process()
+        second.stop_process()
+        win.hide()
+        win.deleteLater()
+        app.processEvents()
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='Unix PTY handoff under continuous output')
+def test_promotion_during_output_preserves_sequence(home, monkeypatch):
+    import re
+    from main_window import MainWindow
+    import session_ui as ui
+    app = application()
+    win = MainWindow()
+    win.show()
+    term = win.terminal
+    errors = []
+    monkeypatch.setattr(ui.QMessageBox, 'warning', lambda *args: errors.append(args[-1]))
+    monkeypatch.setattr(ui, 'choose', lambda *args: 1800)
+    received = []
+    term._api_output_enabled = True
+    term.raw_output_received.connect(received.append)
+    code = """
+import time
+for counter in range(500):
+    print('oak-%03d.' % counter)
+    time.sleep(.002)
+print('finished')
+input()
+"""
+    try:
+        term.start_process([sys.executable, '-u', '-c', code], cwd=home)
+        wait(lambda: 'oak-010.' in ''.join(received), app)
+        ui.enable_persistence(win, term, term._backend)
+        wait(lambda: not term._switching_host and 'finished' in ''.join(received), app)
+        assert not errors, errors
+        assert ui.managed_backend(term)
+        assert list(map(int, re.findall(r'oak-(\d+)\.', ''.join(received)))) == list(range(500))
+    finally:
+        term.stop_process()
+        win.hide()
+        win.deleteLater()
+        app.processEvents()

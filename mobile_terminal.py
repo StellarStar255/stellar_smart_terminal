@@ -3067,6 +3067,21 @@ def is_ssh_start(term):
     return bool(getattr(term, "_ssh_recovery", None)) or program in {"ssh", "ssh.exe"}
 
 
+def terminal_promoted(term, previous):
+    """Keep existing grants and input ownership for this exact PTY handoff."""
+    backend = term._backend
+    turn = getattr(term, "_phone_input", None)
+    if turn and turn.backend is previous:
+        turn.backend = backend
+    source, receipts = getattr(term, "_phone_receipts", (None, None))
+    if source is previous:
+        term._phone_receipts = backend, receipts
+    for share in sharing_windows():
+        for key, (owner, pane, target) in share.targets.items():
+            if pane is term and target is previous:
+                share.targets[key] = (owner, term, backend)
+
+
 def terminal_started(term):
     """Observe successful desktop starts only. Phone launches require finish_launch."""
     owner = getattr(term, "_owner_window", None)

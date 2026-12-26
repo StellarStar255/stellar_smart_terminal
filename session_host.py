@@ -43,18 +43,30 @@ def credential(sid):
     return private_dir() / (sid + '.key')
 
 
-def reserve_session(file):
+def reserve_session(file, *, ordinary=False, promote=False):
     import app_config
     from PyQt6.QtCore import QLockFile
     lock = QLockFile(str(file.parent / 'reserve.lock'))
-    if not lock.tryLock(3000):
+    if not lock.tryLock(0 if promote else 3000):
         raise OSError('Session registry busy')
     try:
         limit = session_limit(app_config.read_config())
-        if limit and sum(not retire_dead_host(p) for p in file.parent.glob('*.key')) >= limit:
+        if not ordinary and limit and sum(
+                not retire_dead_host(p) and not p.with_suffix('.ordinary').exists()
+                for p in file.parent.glob('*.key')) >= limit:
             raise OSError(f'Managed terminal limit reached ({limit})')
-        with file.open('xb') as stream:
-            stream.write(secrets.token_bytes(32))
+        if promote:
+            file.with_suffix('.ordinary').unlink()
+            return
+        stream = file.open('xb')
+        try:
+            with stream:
+                stream.write(secrets.token_bytes(32))
+            if ordinary:
+                file.with_suffix('.ordinary').touch()
+        except OSError:
+            file.unlink(missing_ok=True)
+            raise
     finally:
         lock.unlock()
 
@@ -144,7 +156,11 @@ def retire_dead_host(file):
             return False
         file.unlink(missing_ok=True)
         record.unlink(missing_ok=True)
-        record_exit(file, "lost")
+        marker = file.with_suffix('.ordinary')
+        if marker.exists():
+            marker.unlink(missing_ok=True)
+        else:
+            record_exit(file, "lost")
         return True
     except (OSError, ValueError, TypeError, psutil.Error):
         return False
@@ -330,7 +346,12 @@ def sessions(op='status', *, progress=None):
                             unresponsive=isinstance(exc, TimeoutError))
         return None
 
-    files = list(directory().glob('*.key'))
+    files = []
+    for file in directory().glob('*.key'):
+        if file.with_suffix('.ordinary').exists():
+            retire_dead_host(file)
+        else:
+            files.append(file)
     if len(files) < 2 or op != 'metrics':
         yield from filter(None, map(query, files))
         return
@@ -453,6 +474,8 @@ class Host:
         self.detached_tick = None
         self.last_extend = None
         self.end_on_loss = False
+        self.pending_master = None
+        self.exit_pipe = None
         self.status = 0
         self.backend = None
         self.resync = False
@@ -474,15 +497,27 @@ class Host:
         self.ttl = args['ttl']
         if type(self.ttl) is not int or not 0 <= self.ttl <= 86400:
             raise ValueError('Invalid lifetime')
+        self.end_on_loss = bool(args.get('ordinary'))
         self.title = args['title']
         self.cwd = args['cwd']
         self.tray = args.get('tray', False)
         self.decoder = codecs.getincrementaldecoder('utf-8')('replace')
         self.framer = TerminalSequenceBuffer()
-        self.screen, self.stream = new_screen(*args['size'])
         self.backend = create_backend(managed=True)
         self.backend.on_output = self.output
         self.backend.on_exit = self.exit
+        if 'adopt' in args:
+            import psutil
+            from session_screen import restore
+            self.process = psutil.Process(args['adopt'])
+            if self.process.create_time() != args['created']:
+                raise OSError('Terminal process changed')
+            self.screen, self.stream = restore(args['frame'], *args['size'])
+            self.decoder.setstate((bytes(args['partial']), 0))
+            self.framer.feed(args['escape'])
+            self.backend.prepare_adoption()
+            return
+        self.screen, self.stream = new_screen(*args['size'])
         if not self.backend.start(args['command'], self.cwd, *args['size']):
             raise OSError(self.backend.start_error or 'Cannot start terminal')
         import psutil
@@ -490,6 +525,17 @@ class Host:
         self.process.create_time()
 
     def exit(self, status):
+        if self.exit_pipe is not None:
+            # Only the original GUI can waitpid. After GUI exit the pipe
+            # closes and the actual return code is no longer observable.
+            import select
+            try:
+                if select.select([self.exit_pipe], [], [], 1)[0]:
+                    data = os.read(self.exit_pipe, 32)
+                    if data:
+                        status = int(data)
+            except (OSError, ValueError):
+                pass
         self.status = status
         self.done.set()
 
@@ -563,7 +609,7 @@ class Host:
                       host=os.getpid(), last_output=self.last_output,
                       detached_at=None if self.owner else self.detached_at)
         result.update(tab_name=self.tab_name, favorite=self.favorite, auto_idle=self.idle_since is not None,
-                      capture=self.capture, features=['idle_deadline', 'capture', 'renew_cancels_idle'])
+                      capture=self.capture, features=['persistence_toggle', 'idle_deadline', 'capture', 'renew_cancels_idle'])
         if self.idle_since is not None:
             # Reproject monotonic time after sleep or a wall clock adjustment.
             result['idle_deadline'] = time.time() + (self.idle_since + IDLE_TIMEOUT - time.monotonic())
@@ -766,7 +812,8 @@ class Host:
                     self.pending = 0
                     self.drained.clear()
                     self.deadline = None
-                    reply = dict(info=self.info(), seq=self.seq, screen=snapshot(self.screen))
+                    reply = dict(info=self.info(), seq=self.seq,
+                                 screen=None if self.pending_master is not None else snapshot(self.screen))
             send(c, reply)
             if owner is None:
                 return
@@ -777,7 +824,12 @@ class Host:
                 with self.lock:
                     if self.owner is not owner:
                         break
-                    if packet[:1] == b'W':
+                    if self.pending_master is not None:
+                        if packet != b'A':
+                            break
+                        self.backend.adopt_master(self.pending_master, self.process)
+                        self.pending_master = None
+                    elif packet[:1] == b'W':
                         self.received_input = True
                         if not self.backend.write(packet[1:]):
                             break
@@ -785,6 +837,13 @@ class Host:
                         self.tab_name = packet[1:].decode('utf-8', 'replace')[:512]
                     elif packet == b'C':
                         self.end_on_loss = True
+                    elif packet[:1] == b'P':
+                        ttl = int(packet[1:])
+                        if not 0 <= ttl <= 86400:
+                            raise ValueError('Invalid lifetime')
+                        self.ttl = ttl
+                        self.end_on_loss = False
+                        self.policy_revision += 1
                     elif packet[:1] == b'R':
                         cols, rows = json.loads(packet[1:])
                         self.screen.resize(lines=rows, columns=cols)
@@ -802,7 +861,13 @@ class Host:
         finally:
             with self.lock:
                 if owner is not None and self.owner is owner:
-                    self.detach()
+                    if self.pending_master is not None:
+                        # No commit. The original reader may safely continue.
+                        owner.put(None)
+                        self.owner = None
+                        self.done.set()
+                    else:
+                        self.detach()
             # The writer can be inside send_bytes with a cached descriptor.
             # Never let accept() reuse that descriptor for a new handshake.
             # Join only this connection's writer, outside the session lock.
@@ -875,6 +940,16 @@ class Host:
                 c.close()
                 return
             args = receive(c)
+            if 'adopt' in args:
+                from multiprocessing.reduction import recv_handle
+                if not c.poll(5):
+                    raise TimeoutError('Missing terminal handle')
+                self.pending_master = recv_handle(c)
+                os.set_inheritable(self.pending_master, False)
+                if not c.poll(5):
+                    raise TimeoutError('Missing exit pipe')
+                self.exit_pipe = recv_handle(c)
+                os.set_inheritable(self.exit_pipe, False)
             self.start(args)
         except Exception as exc:
             send(c, dict(error=str(exc)))
@@ -898,7 +973,7 @@ class Host:
                 if self.ending or expired or idle:
                     self.ending = True
                     break
-        verified = not self.ending or self.terminate()
+        verified = self.pending_master is not None or not self.ending or self.terminate()
         self.finished.set()
         with self.lock:
             if self.owner:
@@ -911,6 +986,8 @@ class Host:
             self.outcome = 'idle'
         elif self.ending:
             self.outcome = 'expired' if expired else 'ended'
+        elif self.exit_pipe is not None and self.status == -1:
+            self.outcome = 'unverified'
         else:
             self.outcome = 'completed' if self.status == 0 else 'failed'
         if self.capture and self.outcome in ('failed', 'unverified'):
@@ -981,6 +1058,7 @@ class Host:
 def _abandon(file):
     file.unlink(missing_ok=True)
     file.with_suffix('.owner').unlink(missing_ok=True)
+    file.with_suffix('.ordinary').unlink(missing_ok=True)
     os._exit(1)
 
 
@@ -1011,16 +1089,21 @@ def run_host(sid):
             if host.backend:
                 host.backend.stop()
         finally:
-            if getattr(host, 'process', None):
+            if host.exit_pipe is not None:
+                os.close(host.exit_pipe)
+            if host.pending_master is not None:
+                os.close(host.pending_master)
+            elif getattr(host, 'process', None) and not file.with_suffix('.ordinary').exists():
                 record_exit(file, getattr(host, "outcome", "lost"),
                             notify=host.notify_exit and host.notifications)
             file.unlink(missing_ok=True)
             owner.unlink(missing_ok=True)
+            file.with_suffix(".ordinary").unlink(missing_ok=True)
 
 
 class ManagedBackend:
     """The connection itself is the write lease. A lost lease never retries input."""
-    def __init__(self, *, sid=None, title='', ttl=DEFAULT_TTL, tray=True, lease=None):
+    def __init__(self, *, sid=None, title='', ttl=DEFAULT_TTL, tray=True, lease=None, ordinary=False):
         self.lease = lease
         self.sid = sid or secrets.token_hex(16)
         self.existing = bool(sid)
@@ -1029,43 +1112,61 @@ class ManagedBackend:
         self.start_error = ''
         self.on_output = self.on_exit = self.on_frame = None
         self.channel = None
-        self.keep = True
+        self.keep = not ordinary
+        self.ordinary = ordinary
+        self.can_toggle = False
         self.write_lock = threading.Lock()
         self.cancelled = threading.Event()
         self.initial = None
         self.listening = False
 
-    def start(self, command, cwd, cols, rows):
-        try:
-            if self.existing:
-                c = connect(self.sid)
+    def prepare(self):
+        if self.existing:
+            c = connect(self.sid)
+        else:
+            exe = runtime()
+            if self.cancelled.is_set():
+                raise OSError("Cancelled")
+            file = credential(self.sid)
+            if self.ordinary:
+                reserve_session(file, ordinary=True)
             else:
-                exe = runtime()
-                if self.cancelled.is_set():
-                    return False
-                file = credential(self.sid)
                 reserve_session(file)
-                try:
-                    child = spawn(exe + ['--session-host', self.sid])
-                    threading.Thread(target=child.wait, daemon=True).start()
-                    until = time.monotonic() + 15
-                    while True:
-                        try:
-                            c = connect(self.sid)
-                            break
-                        except (OSError, EOFError):
-                            if child.poll() is not None or time.monotonic() >= until:
-                                raise OSError('Terminal host failed to start')
-                            time.sleep(.03)
-                except Exception:
-                    file.unlink(missing_ok=True)
-                    raise
-            self.channel = c
+            try:
+                child = spawn(exe + ['--session-host', self.sid])
+                threading.Thread(target=child.wait, daemon=True).start()
+                until = time.monotonic() + 15
+                while True:
+                    try:
+                        c = connect(self.sid)
+                        break
+                    except (OSError, EOFError):
+                        if child.poll() is not None or time.monotonic() >= until:
+                            raise OSError('Terminal host failed to start')
+                        time.sleep(.03)
+            except Exception:
+                file.unlink(missing_ok=True)
+                file.with_suffix(".ordinary").unlink(missing_ok=True)
+                raise
+        self.channel = c
+
+    def start(self, command, cwd, cols, rows, *, adoption=None, handles=()):
+        try:
+            if self.channel is None:
+                self.prepare()
+            c = self.channel
             if self.cancelled.is_set():
                 c.close()
                 return False
-            send(c, dict(op='attach', protocol=PROTOCOL, lease=self.lease, cell_sync=self.on_frame is not None, command=command, cwd=cwd,
-                         title=self.title, ttl=self.ttl, tray=self.tray, size=[cols, rows]))
+            send(c, dict(op='attach', protocol=PROTOCOL, lease=self.lease,
+                         cell_sync=self.on_frame is not None or adoption is not None,
+                         command=command, cwd=cwd,
+                         title=self.title, ttl=self.ttl, tray=self.tray, size=[cols, rows],
+                         ordinary=self.ordinary, **(adoption or {})))
+            if adoption is not None:
+                from multiprocessing.reduction import send_handle
+                for fd in handles:
+                    send_handle(c, fd, None)
             if not c.poll(15):
                 raise TimeoutError('Terminal host timed out')
             reply = receive(c)
@@ -1073,7 +1174,9 @@ class ManagedBackend:
                 raise OSError(reply['error'])
             info = reply['info']
             self._child_pid = info['pid']
+            self.host_pid = info['host']
             self.title, self.ttl = info['title'], info['ttl']
+            self.can_toggle = 'persistence_toggle' in info.get('features', ())
             self.can_name = 'tab_name' in info
             self.initial = reply['screen']
             self.seq = reply['seq']
@@ -1139,6 +1242,29 @@ class ManagedBackend:
 
     def resize(self, cols, rows):
         return self.transmit(b'R' + json.dumps([cols, rows]).encode())
+
+    def set_persistence(self, ttl):
+        """None means end on close. Only send P to hosts advertising support."""
+        if ttl is None:
+            if not self.transmit(b'C'):
+                raise OSError('Host disconnected')
+            self.keep = False
+            try:
+                credential(self.sid).with_suffix('.ordinary').touch()
+                self.ordinary = True
+            except OSError:
+                pass  # The live channel still enforces end on close.
+            return
+        if not self.can_toggle or type(ttl) is not int or not 0 <= ttl <= 86400:
+            raise OSError('Unsupported persistence request')
+        if self.ordinary:
+            reserve_session(credential(self.sid), promote=True)
+        if not self.transmit(b'P' + str(ttl).encode()):
+            if self.ordinary and credential(self.sid).exists():
+                credential(self.sid).with_suffix('.ordinary').touch()
+            raise OSError('Host disconnected')
+        self.ordinary = False
+        self.keep, self.ttl = True, ttl
 
     def set_tab_name(self, name):
         # An unknown packet detaches old hosts, so negotiate via the attach reply.

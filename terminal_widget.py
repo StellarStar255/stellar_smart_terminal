@@ -32,7 +32,7 @@ from terminal_render import TerminalRenderMixin
 from terminal_scroll import TerminalScrollSearchMixin
 from terminal_mouse import TerminalMouseMixin
 from terminal_input import TerminalInputMixin
-from terminal_backend import create_backend, TerminalBackend
+from terminal_backend import create_widget_backend as create_backend, TerminalBackend
 from i18n import t
 from app_logging import get_logger
 from utils import get_data_dir
@@ -1533,6 +1533,9 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
                 self._backend = ManagedBackend(**self._managed_options)
             else:
                 self._backend = create_backend()
+                if getattr(self._backend, 'ordinary', False) is True:
+                    self._backend.title = os.path.basename(command[0])
+                    self._managed_options = dict(ordinary=True, title=self._backend.title)
             self._phone_input = None
         except OSError as exc:
             self._report_start_failure(request, str(exc))
@@ -1556,7 +1559,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
 
         # 设置后端回调（在后端读取线程上调用）
         def on_output(data: bytes):
-            if self._backend is not backend or self._cleaned_up:
+            if self._signal_bridge is not bridge or self._cleaned_up:
                 return
             self.output_bytes += len(data)
             if ssh_recovery is not None:
@@ -1570,7 +1573,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
                 bridge.output_received.emit(data)
 
         def on_exit(status: int):
-            if self._backend is backend and not self._cleaned_up:
+            if self._signal_bridge is bridge and not self._cleaned_up:
                 bridge.process_finished.emit(status)
 
         self._backend.on_output = on_output

@@ -141,8 +141,7 @@ def attach(term, info):
     term.start_process([], cwd=cwd, managed=options)
 
 
-def start_async(term, backend, request):
-    size = term.term_cols, term.term_rows
+def bind_frames(term, backend, request):
     bridge = term._signal_bridge
 
     def replace_frame(frame, done):
@@ -166,7 +165,8 @@ def start_async(term, backend, request):
             term.update()
         except Exception as exc:
             backend.stop(detach=True)
-            term._report_start_failure(request, str(exc))
+            if request is not None:
+                term._report_start_failure(request, str(exc))
             term._failed_process_start = None
         finally:
             done.set()
@@ -182,6 +182,11 @@ def start_async(term, backend, request):
 
     bridge.host_frame.connect(replace_frame)
     backend.on_frame = on_frame
+
+
+def start_async(term, backend, request):
+    size = term.term_cols, term.term_rows
+    bind_frames(term, backend, request)
     thread = threading.Thread(target=backend.start, args=(*request[:2], *size), daemon=True)
     thread.start()
 
@@ -728,13 +733,33 @@ def resume_codex(win, session_id=None, cwd=None):
     win.terminal.start_process([get_terminal_shell()], cwd=cwd, preset_commands=[command])
 
 
-def populate(menu, win, *, preset=False, term=None, shortcut=False):
-    if term is not None:
-        b = managed_backend(term)
-        if b:
-            menu.addAction(tr('下次关闭时结束', 'End when closed', 'Arrêter à la fermeture'),
-                           lambda: end_on_close(win, term, b))
-            menu.addAction(tr('修改期限', 'Duration', 'Durée') + ' · ' + duration(b.ttl) + '…', lambda: renew(win, b.sid, b.ttl, b))
+def persistence_actions(menu, win, term, suffix=''):
+    current = getattr(term, "_backend", None)
+    if current is None:
+        return
+    if managed_backend(term):
+        menu.addAction(tr('关闭保活（关闭时结束）', 'Disable Persistence (end on close)',
+                          'Désactiver la persistance (arrêt à la fermeture)') + suffix,
+                       lambda: end_on_close(win, term, current))
+        menu.addAction(tr('修改期限', 'Duration', 'Durée') + ' · ' + duration(current.ttl) + '…' + suffix,
+                       lambda: renew(win, current.sid, current.ttl, current))
+    elif term.is_running() and not term.is_starting():
+        action = menu.addAction(tr('开启保活…', 'Enable Persistence…', 'Activer la persistance…') + suffix,
+                                lambda: enable_persistence(win, term, current))
+        action.setEnabled(not getattr(term, '_switching_host', False))
+
+
+def populate(menu, win, *, preset=False, term=None, shortcut=False, panes=()):
+    if len(panes) > 1 and any(p.is_running() for p in panes):
+        from i18n import t
+        sub = menu.addMenu(tr('分屏保活', 'Pane Persistence', 'Persistance des volets'))
+        for n, pane in enumerate(panes, 1):
+            label = t('tab.numbered_split', n=n)
+            if pane.get_split_label():
+                label += ' · ' + pane.get_split_label().replace('&', '&&')
+            persistence_actions(sub, win, pane, ' · ' + label)
+    elif term is not None:
+        persistence_actions(menu, win, term)
     menu.addAction(create_text(), lambda: create(win, preset))
 
     def active_folder():
@@ -788,13 +813,181 @@ def populate(menu, win, *, preset=False, term=None, shortcut=False):
     menu.addSeparator()
 
 
+def persistence_changed(win, term, backend):
+    win = getattr(term, '_owner_window', None) or win
+    if sip.isdeleted(win):
+        return
+    idx = win._find_tab_of_terminal(term)
+    if idx is not None:
+        mark_tab(win, idx)
+    win._checkpoint_workspace()
+    message = (tr('已开启保活', 'Persistence enabled', 'Persistance activée') + ' · ' + duration(backend.ttl)
+               if backend.keep else tr('已关闭保活，关闭时结束', 'Will end on close', 'Arrêt à la fermeture'))
+    win.statusbar.showMessage(message, 5000)
+
+
 def end_on_close(win, term, backend):
-    if term._backend is backend and backend.transmit(b'C'):
-        backend.keep = False
-        idx = win._find_tab_of_terminal(term)
-        if idx is not None:
-            mark_tab(win, idx)
-        win._checkpoint_workspace()
+    if not sip.isdeleted(term) and term._backend is backend and backend.keep:
+        try:
+            backend.set_persistence(None)
+        except OSError as exc:
+            QMessageBox.warning(win, heading(), tr('无法关闭保活', 'Cannot disable persistence',
+                                                   'Désactivation impossible') + '\n' + str(exc))
+            return
+        persistence_changed(win, term, backend)
+
+
+def enable_persistence(win, term, old):
+    def current():
+        return (not sip.isdeleted(term) and term._backend is old and not term._cleaned_up
+                and old.is_running)
+
+    if not current() or getattr(term, '_switching_host', False):
+        return
+    hosted = isinstance(old, host.ManagedBackend)
+    if hosted and not old.can_toggle:
+        QMessageBox.information(win, heading(), tr(
+            '旧版宿主不支持重新开启保活。当前任务仍在运行。',
+            'This older host cannot re-enable persistence. The task is still running.',
+            'Cet ancien hôte ne peut pas réactiver la persistance. La tâche continue.'))
+        return
+    ttl = choose(win, old.ttl if hosted else host.DEFAULT_TTL)
+    if ttl is None or not current():
+        return
+    term._switching_host = True
+    win.statusbar.showMessage(tr('正在开启保活…', 'Enabling persistence…', 'Activation…'), 10000)
+
+    def failed(error):
+        term._switching_host = False
+        if current():
+            parent = getattr(term, '_owner_window', None) or win
+            if not sip.isdeleted(parent):
+                QMessageBox.warning(parent, heading(), tr('无法开启保活', 'Cannot enable persistence',
+                                                           'Activation impossible') + '\n' + str(error))
+
+    if hosted:
+        try:
+            old.set_persistence(ttl)
+        except OSError as exc:
+            failed(exc)
+            return
+        term._switching_host = False
+        persistence_changed(win, term, old)
+        return
+
+    # Prepare the runtime before pausing the PTY. Until the commit packet the
+    # host owns only a duplicate descriptor and cannot consume or kill the job.
+    import psutil
+    from session_screen import snapshot
+    from terminal_sequences import TerminalSequenceBuffer
+    cwd = term.get_cwd() or win._window_cwd
+    idx = win._find_tab_of_terminal(term)
+    new = host.ManagedBackend(title=win.tab_widget.tabText(idx) if idx is not None else 'Shell', ttl=ttl)
+    errors = []
+    exit_fd = None
+
+    def run(work, after):
+        def worker():
+            try:
+                work()
+            except Exception as exc:
+                errors.append(exc)
+        thread = threading.Thread(target=worker, daemon=True)
+        thread.start()
+
+        def poll():
+            if thread.is_alive():
+                QTimer.singleShot(15, poll)
+            elif not current():
+                abort()
+            elif errors:
+                abort(errors[0])
+            else:
+                after()
+        QTimer.singleShot(15, poll)
+
+    def abort(error=None):
+        if exit_fd is not None:
+            os.close(exit_fd)
+        if new.channel is not None:
+            new.channel.close()
+        if current() and getattr(old, '_handoff', False):
+            old.resume_reader()
+        failed(error)
+
+    def pause():
+        try:
+            old.pause_reader()
+        except OSError as exc:
+            abort(exc)
+            return
+        QTimer.singleShot(10, transfer)
+
+    def transfer():
+        nonlocal exit_fd
+        if not current():
+            abort()
+            return
+        if old._reader_thread.is_alive() or term._reflow_inflight:
+            QTimer.singleShot(10, transfer)
+            return
+        try:
+            pid = old._child_pid
+            created = psutil.Process(pid).create_time()
+            screen = term.screen
+            if term._sequence_buffer._discard:
+                raise OSError('Incomplete terminal sequence')
+            adoption = dict(adopt=pid, created=created,
+                            partial=list(term._utf8_decoder.getstate()[0]),
+                            escape=''.join(term._sequence_buffer._pending))
+            fd = os.dup(old._master_fd)
+            try:
+                read_fd, exit_fd = os.pipe()
+            except OSError:
+                os.close(fd)
+                raise
+        except Exception as exc:
+            abort(exc)
+            return
+
+        def attach():
+            try:
+                # Large scrollback can take longer to encode than a UI frame.
+                with term._screen_lock:
+                    adoption['frame'] = snapshot(screen)
+                if not new.start([], cwd, *adoption['frame']['size'], adoption=adoption, handles=(fd, read_fd)):
+                    raise OSError(new.start_error)
+            finally:
+                os.close(fd)
+                os.close(read_fd)
+        run(attach, commit)
+
+    def commit():
+        # Never discard queued input (including a partially written paste).
+        with old._write_lock:
+            busy = (getattr(term, '_native_paste_process', None) is not None
+                    or getattr(term, '_native_paste_queue', None)
+                    or getattr(term, '_native_paste_dispatching', False)
+                    or (old._input_writer is not None and not old._input_writer.flush(0)))
+            committed = not busy and new.transmit(b'A')
+        if not committed:
+            abort(tr('输入尚未完成或宿主已断开，请重试。', 'Pending input or disconnected host. Try again.',
+                     'Saisie en cours ou hôte déconnecté. Réessayez.'))
+            return
+        new.on_output, new.on_exit = old.on_output, old.on_exit
+        term._backend = new
+        term._utf8_decoder.reset()
+        term._sequence_buffer = TerminalSequenceBuffer()
+        old.release_master(exit_fd)
+        bind_frames(term, new, None)
+        term._update_pty_size()
+        new.listen()
+        term._switching_host = False
+        from mobile_terminal import terminal_promoted
+        terminal_promoted(term, old)
+        persistence_changed(win, term, new)
+
+    run(new.prepare, pause)
 
 
 def confirm_managed_close(win, panes, window=False):

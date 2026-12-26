@@ -971,6 +971,50 @@ else:
             r, _, _ = select.select([self._master_fd], [], [], max(0.0, timeout))
             return bool(r)
 
+        def pause_reader(self):
+            """Wake the sole PTY reader at a batch boundary, without hanging up."""
+            if not self.is_running or self._reader_thread is None:
+                raise OSError("Terminal already exited")
+            self._handoff = True
+            os.write(self._wake_w, b'x')
+
+        def resume_reader(self):
+            self._handoff = False
+            if self.is_running:
+                self._reader_thread = threading.Thread(target=self._read_loop, daemon=True)
+                self._reader_thread.start()
+
+        def release_master(self, exit_fd):
+            # The GUI remains the parent until it exits. Only it can waitpid.
+            pid, self._child_pid = self._child_pid, None
+            self._running = False
+            self.on_output = self.on_exit = None
+            self._cleanup()
+
+            def reap():
+                try:
+                    _, status = os.waitpid(pid, 0)
+                    os.write(exit_fd, str(self._decode_wait_status(status)).encode())
+                except OSError:
+                    # The host can close the status pipe first during shutdown.
+                    logger.debug("Could not forward adopted PTY exit status", exc_info=True)
+                finally:
+                    os.close(exit_fd)
+            threading.Thread(target=reap, daemon=True).start()
+
+        def prepare_adoption(self):
+            # Allocate before acknowledging the handoff so descriptor
+            # exhaustion is recoverable by the original reader.
+            self._wake_r, self._wake_w = os.pipe()
+
+        def adopt_master(self, fd, process):
+            self._master_fd = fd
+            self._adopted = process
+            self._child_pid = process.pid
+            self._running = True
+            self._input_closed = False
+            self.resume_reader()
+
         def _read_loop(self):
             """后台读取循环（攒批逻辑在基类 _pump_reads）"""
             # Output and stop both wake select directly. Only child reaping
@@ -981,6 +1025,9 @@ else:
                     ready, _, _ = select.select(
                         [self._master_fd, self._wake_r], [], [], max(0.0, next_check - time.monotonic()))
                     if self._wake_r in ready:
+                        if getattr(self, '_handoff', False):
+                            os.read(self._wake_r, 1)
+                            return
                         break       # stop() 叫醒的：不读，直接收尾
                     if ready:
                         try:
@@ -1000,6 +1047,10 @@ else:
                         # Keep the deadline across bursts. Drain readable data
                         # before waitpid so the last output reaches the terminal.
                         next_check = time.monotonic() + 1.0
+                        if hasattr(self, '_adopted'):
+                            if self._adopted.is_running():
+                                continue
+                            break
                         try:
                             pid, status = os.waitpid(self._child_pid, os.WNOHANG)
                         except ChildProcessError:
@@ -1022,6 +1073,11 @@ else:
                     break
 
             # Reap the child process to avoid zombies (EOF or error path)
+            if hasattr(self, '_adopted'):
+                self._running = False
+                if self.on_exit:
+                    self.on_exit(-1)  # Only the original parent has the exit status.
+                return
             self._reap_child(wait=True)
 
         @staticmethod
@@ -1109,6 +1165,9 @@ else:
             self.on_output = None
             self.on_exit = None
 
+            # The session host terminates adopted jobs using psutil identities.
+            if hasattr(self, '_adopted'):
+                self._child_pid = None
             # 发送终止信号
             if self._child_pid:
                 try:
@@ -1195,3 +1254,12 @@ def create_backend(*, managed=False) -> TerminalBackend:
         return WindowsBackend(managed=managed)
     else:
         return UnixBackend()
+
+
+def create_widget_backend():
+    # Windows needs a stable ConPTY owner from the first launch. A private
+    # ordinary host follows the window lifetime and has no detached session.
+    if IS_WINDOWS:
+        from session_host import ManagedBackend
+        return ManagedBackend(ordinary=True)
+    return create_backend()
