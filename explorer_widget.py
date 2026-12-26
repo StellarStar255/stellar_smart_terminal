@@ -258,7 +258,8 @@ class _LocalDropTreeView(explorer_common.DelayedRenameMixin, explorer_common.New
         # 只在左键、无修饰键、点中实际条目时考虑 Finder 式延迟重命名
         if (event.button() == Qt.MouseButton.LeftButton
                 and event.modifiers() == Qt.KeyboardModifier.NoModifier):
-            idx = self.indexAt(event.position().toPoint())
+            pos = event.position().toPoint()
+            idx = self.indexAt(pos)
             if idx.isValid() and idx.column() == 0 and idx != self.rootIndex():
                 sel = self.selectionModel()
                 was_only_selected = False
@@ -267,7 +268,7 @@ class _LocalDropTreeView(explorer_common.DelayedRenameMixin, explorer_common.New
                     was_only_selected = (
                         sel.isSelected(idx) and len(selected_rows) == 1
                     )
-                if was_only_selected:
+                if was_only_selected and self._hits_entry_name(idx, pos):
                     # 该项在本次点击前已是唯一选中项 → 等待双击窗口结束后再进入重命名
                     self._pending_rename_index = QPersistentModelIndex(idx)
                     self._rename_timer.start(

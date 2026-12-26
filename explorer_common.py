@@ -16,10 +16,10 @@ from collections import deque
 from typing import Optional, Tuple
 
 from PyQt6 import sip
-from PyQt6.QtCore import Qt, QTimer, QEvent, QEventLoop, QPoint, pyqtSignal
+from PyQt6.QtCore import Qt, QSize, QTimer, QEvent, QEventLoop, QPoint, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QTransform
 from PyQt6.QtWidgets import (
-    QCheckBox, QWidget, QLabel, QToolButton,
+    QCheckBox, QWidget, QLabel, QToolButton, QStyle, QStyleOptionViewItem,
     QHBoxLayout, QMenu, QSizePolicy, QListWidget, QListWidgetItem,
 )
 from message_box import MessageBox as QMessageBox
@@ -174,6 +174,25 @@ def style_file_list(view, *, theme_css=None, font_size=None):
 
 class FileTreeMarksMixin:
     """Draw local and SFTP entries in the branch gutter using the same metrics."""
+
+    def _hits_entry_name(self, index, pos):
+        # indexAt also returns the row for its disclosure arrow and indentation.
+        rect = self.visualRect(index)
+        if index.column() != 0 or not rect.contains(pos):
+            return False
+        opt = QStyleOptionViewItem()
+        self.initViewItemOption(opt)
+        self.itemDelegateForIndex(index).initStyleOption(opt, index)
+        opt.rect = rect
+        style = self.style()
+        text = style.subElementRect(QStyle.SubElement.SE_ItemViewItemText, opt, self)
+        margin = style.pixelMetric(QStyle.PixelMetric.PM_FocusFrameHMargin, opt, self) + 1
+        text.adjust(margin, 0, -margin, 0)
+        width = min(text.width(), opt.fontMetrics.horizontalAdvance(opt.text))
+        if width <= 0:
+            return False
+        return QStyle.alignedRect(opt.direction, opt.displayAlignment,
+                                  QSize(width, text.height()), text).contains(pos)
 
     def _init_file_marks(self):
         self._glyph_paths = {}

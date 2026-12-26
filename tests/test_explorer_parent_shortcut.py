@@ -189,3 +189,60 @@ def test_folder_waiting_for_layout_does_not_take_focus_back(explorer, monkeypatc
     QTest.qWait(100)
     assert other.hasFocus()
     assert tree.state() != tree.State.EditingState
+
+
+def check_rename_hit_area(tree, index):
+    tree.setCurrentIndex(index)
+    tree.scrollTo(index)
+    QApplication.processEvents()
+    rect = tree.visualRect(index)
+    arrow = QPoint(rect.left() - tree.indentation() // 2, rect.center().y())
+    name = QPoint(rect.left() + 12, rect.center().y())
+    blank = QPoint(rect.right() - 5, rect.center().y())
+    assert tree.indexAt(arrow) == index
+    for _ in range(2):
+        expanded = tree.isExpanded(index)
+        QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=name)
+        assert tree._rename_timer.isActive()
+        QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=arrow)
+        assert tree.isExpanded(index) != expanded
+        assert not tree._rename_timer.isActive()
+        QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=blank)
+        assert not tree._rename_timer.isActive()
+    QTest.qWait(QApplication.doubleClickInterval() + 120)
+    assert tree.state() != tree.State.EditingState
+
+
+def test_only_name_click_schedules_rename(explorer):
+    app, host, panel, other, child = explorer
+    branch = child
+    (branch / 'leaf.txt').touch()
+    panel.set_root_path(str(child.parent))
+    QTest.qWait(120)
+    tree = panel.tree_view
+    for _ in range(100):
+        index = panel._proxy.mapFromSource(panel.model.index(str(branch)))
+        if index.isValid() and tree.indexAt(tree.visualRect(index).center()) == index and not panel.model.canFetchMore(panel.model.index(str(child.parent))):
+            break
+        QTest.qWait(10)
+    check_rename_hit_area(tree, index)
+
+
+def test_remote_only_name_click_schedules_rename():
+    from PyQt6.QtWidgets import QTreeWidgetItem
+    from remote_explorer_widget import _RemoteTreeWidget, _RemoteItemDelegate, _ROLE_ENTRY
+    from ssh_session import RemoteEntry
+    app = QApplication.instance() or QApplication([])
+    tree = _RemoteTreeWidget(None)
+    tree.set_mark_colors("#222222", "#ffffff", "#aaaaaa", "#666666")
+    tree.setItemDelegate(_RemoteItemDelegate(None, tree))
+    folder = QTreeWidgetItem(tree, ['garden'])
+    folder.setData(0, _ROLE_ENTRY, RemoteEntry('garden', '/garden', True))
+    QTreeWidgetItem(folder, ['leaf.txt'])
+    tree.show()
+    try:
+        check_rename_hit_area(tree, tree.indexFromItem(folder))
+    finally:
+        tree.close()
+        tree.deleteLater()
+        app.sendPostedEvents(tree, QEvent.Type.DeferredDelete)

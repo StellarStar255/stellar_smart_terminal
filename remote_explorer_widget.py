@@ -2200,13 +2200,14 @@ class _RemoteTreeWidget(explorer_common.DelayedRenameMixin, explorer_common.NewF
     def mousePressEvent(self, event):
         if (event.button() == Qt.MouseButton.LeftButton
                 and event.modifiers() == Qt.KeyboardModifier.NoModifier):
-            item = self.itemAt(event.position().toPoint())
+            pos = event.position().toPoint()
+            item = self.itemAt(pos)
             if item is not None and item.data(0, _ROLE_ENTRY) is not None:
                 # 该项在本次点击前已是唯一选中项 → 等双击窗口结束后进入重命名
                 was_only_selected = (
                     item.isSelected() and len(self.selectedItems()) == 1
                 )
-                if was_only_selected:
+                if was_only_selected and self._hits_entry_name(self.indexAt(pos), pos):
                     self._pending_rename_item = item
                     self._rename_timer.start(
                         QApplication.doubleClickInterval() + 80

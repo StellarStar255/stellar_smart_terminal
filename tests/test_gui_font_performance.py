@@ -288,7 +288,10 @@ def test_window_content_shortcuts_keep_editor_and_terminal_in_sync(windows, tmp_
     tree.scrollTo(index)
     app.processEvents()
     browser_size = tree.font().pixelSize()
-    QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=tree.visualRect(index).center())
+    rect = tree.visualRect(index)
+    point = rect.center()
+    point.setX(rect.left() + 12)
+    QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=point)
     assert app.focusWidget() is tree
     assert tree._rename_timer.isActive()
     QTest.mouseClick(terminal, Qt.MouseButton.LeftButton, pos=terminal.rect().center())
