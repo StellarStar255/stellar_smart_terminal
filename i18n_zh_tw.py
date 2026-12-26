@@ -672,7 +672,7 @@ TRANSLATIONS = {
     "explorer.go_up": "上一級目錄",
     "explorer.go_home": "回到工作目錄（頂部 Directory 裡的專案路徑）",
     "explorer.path_placeholder": "目前目錄（可編輯，回車跳轉）",
-    "explorer.double_click_enter": "雙擊資料夾進入該目錄（預設為展開）",
+    "explorer.double_click_enter": "雙擊進入資料夾",
     "window.show_window_list": "展開視窗列表",
     "window.hide_window_list": "收起視窗列表",
     "window.switch_on_hover": "懸停開啟切換選單",

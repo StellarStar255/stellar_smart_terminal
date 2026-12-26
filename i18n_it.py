@@ -672,7 +672,7 @@ TRANSLATIONS = {
     "explorer.go_up": "Vai alla cartella dei genitori",
     "explorer.go_home": "Torna alla cartella di lavoro (il percorso del progetto in Directory)",
     "explorer.path_placeholder": "Cartella corrente (editable, entrare in movimento)",
-    "explorer.double_click_enter": "Fare doppio clic su una cartella per inserire (default: espandere)",
+    "explorer.double_click_enter": "Apri le cartelle con un doppio clic",
     "window.show_window_list": "Visualizza elenco delle finestre",
     "window.hide_window_list": "Nascondi l'elenco delle finestre",
     "window.switch_on_hover": "Apri il menu delle finestre al passaggio del puntatore",

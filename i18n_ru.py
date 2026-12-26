@@ -672,7 +672,7 @@ TRANSLATIONS = {
     "explorer.go_up": "Перейти в родительскую папку",
     "explorer.go_home": "Вернуться в рабочую папку проекта, указанную в поле «Папка»",
     "explorer.path_placeholder": "Текущая папка (измените путь и нажмите Enter)",
-    "explorer.double_click_enter": "Открывать папку двойным щелчком (по умолчанию щелчок разворачивает дерево)",
+    "explorer.double_click_enter": "Открывать папку двойным щелчком",
     "window.show_window_list": "Показать список окон",
     "window.hide_window_list": "Скрыть список окон",
     "window.switch_on_hover": "Открывать меню окон при наведении",

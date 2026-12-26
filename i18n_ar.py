@@ -672,7 +672,7 @@ TRANSLATIONS = {
     "explorer.go_up": "الانتقال إلى المجلد الأب",
     "explorer.go_home": "العودة إلى مجلد العمل (مسار المشروع في حقل المجلد)",
     "explorer.path_placeholder": "المجلد الحالي (حرّر المسار واضغط Enter للانتقال)",
-    "explorer.double_click_enter": "النقر المزدوج لدخول المجلد (افتراضيًا: توسيعه)",
+    "explorer.double_click_enter": "النقر المزدوج لدخول المجلد",
     "window.show_window_list": "إظهار قائمة النوافذ",
     "window.hide_window_list": "إخفاء قائمة النوافذ",
     "window.switch_on_hover": "فتح قائمة التبديل عند مرور المؤشر",

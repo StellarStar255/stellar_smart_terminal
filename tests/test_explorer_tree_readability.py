@@ -514,7 +514,7 @@ class TestDoubleClickEntersFolder(_Base):
     子目录里出不来。
     """
 
-    def test_expands_in_place_by_default(self):
+    def test_expands_in_place_when_disabled(self):
         p = self._panel()
         root = Path(self._tmp.name)
         sub = root / "aiem-arranger"
@@ -522,15 +522,15 @@ class TestDoubleClickEntersFolder(_Base):
         p.set_root_path(str(root))
         self.app.processEvents()
 
-        self.assertFalse(p.is_double_click_enter(), "默认不换根")
+        p.set_double_click_enter(False)
         idx = p._proxy.mapFromSource(p.model.index(str(sub)))
         p._on_double_click(idx)
-        self.assertSamePath(p._current_path, root, "默认双击不该换根")
-        self.assertTrue(p.tree_view.isExpanded(idx), "默认双击应就地展开")
+        self.assertSamePath(p._current_path, root, "取消勾选后不换根")
+        self.assertTrue(p.tree_view.isExpanded(idx), "取消勾选后双击应就地展开")
 
-    def test_double_click_folder_changes_root_when_enabled(self):
+    def test_double_click_folder_changes_root_by_default(self):
         p = self._panel()
-        p.set_double_click_enter(True)
+        self.assertTrue(p.is_double_click_enter())
         root = Path(self._tmp.name)
         sub = root / "aiem-arranger"
         sub.mkdir()
@@ -540,13 +540,15 @@ class TestDoubleClickEntersFolder(_Base):
         idx = p._proxy.mapFromSource(p.model.index(str(sub)))
         p._on_double_click(idx)
         self.assertSamePath(p._current_path, sub,
-                            "开了开关才进到那一层")
+                            "新配置默认双击进入目录")
 
     def test_toggle_persists(self):
         p = self._panel()
-        p.set_double_click_enter(True)
+        p.set_double_click_enter(False)
         p2 = self._panel()
-        self.assertTrue(p2.is_double_click_enter(), "选择要记住")
+        self.assertFalse(p2.is_double_click_enter())
+        p2.set_double_click_enter(True)
+        self.assertTrue(self._panel().is_double_click_enter())
 
     def test_go_up_gets_out_of_a_subfolder(self):
         p = self._panel()

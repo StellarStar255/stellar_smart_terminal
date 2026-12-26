@@ -709,7 +709,7 @@ TRANSLATIONS = {
     "explorer.go_up": "親フォルダーに移動",
     "explorer.go_home": "作業フォルダーに戻る（作業ディレクトリ欄のプロジェクトパス）",
     "explorer.path_placeholder": "現在のフォルダー（編集後Enterで移動）",
-    "explorer.double_click_enter": "ダブルクリックでフォルダーに移動（既定では展開）",
+    "explorer.double_click_enter": "ダブルクリックでフォルダーに移動",
     "window.show_window_list": "ウィンドウ一覧を表示",
     "window.hide_window_list": "ウィンドウ一覧を隠す",
     "window.switch_on_hover": "マウスを重ねて切り替えメニューを開く",

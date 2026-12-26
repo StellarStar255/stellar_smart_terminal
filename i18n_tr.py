@@ -672,7 +672,7 @@ TRANSLATIONS = {
     "explorer.go_up": "Üst klasöre git",
     "explorer.go_home": "Çalışma klasörüne dön (Dizin alanındaki proje yolu)",
     "explorer.path_placeholder": "Geçerli klasör (düzenleyip gitmek için Enter'a basın)",
-    "explorer.double_click_enter": "Klasöre girmek için çift tıkla (varsayılan: genişlet)",
+    "explorer.double_click_enter": "Klasöre girmek için çift tıkla",
     "window.show_window_list": "Pencere listesini göster",
     "window.hide_window_list": "Pencere listesini gizle",
     "window.switch_on_hover": "Üzerine gelince geçiş menüsünü aç",

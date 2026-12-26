@@ -765,7 +765,7 @@ TRANSLATIONS = {
     "explorer.go_up": {"zh": "上一级目录", "en": "Go to parent folder", "fr": "Aller au dossier parent"},
     "explorer.go_home": {"zh": "回到工作目录（顶部 Directory 里的项目路径）", "en": "Back to the working folder (the project path in Directory)", "fr": "Revenir au dossier de travail (chemin du projet dans Dossier)"},
     "explorer.path_placeholder": {"zh": "当前目录（可编辑，回车跳转）", "en": "Current folder (editable, Enter to go)", "fr": "Dossier actuel (modifiable, Entrée pour y accéder)"},
-    "explorer.double_click_enter": {"zh": "双击文件夹进入该目录（默认为展开）", "en": "Double-click a folder to enter it (default: expand)", "fr": "Double-cliquer sur un dossier pour y entrer (par défaut : développer)"},
+    "explorer.double_click_enter": {"zh": "双击进入文件夹", "en": "Double-click to enter a folder", "fr": "Entrer dans un dossier par double-clic"},
     "window.show_window_list": {"zh": "展开窗口列表", "en": "Show window list", "fr": "Afficher la liste des fenêtres"},
     "window.hide_window_list": {"zh": "收起窗口列表", "en": "Hide window list", "fr": "Masquer la liste des fenêtres"},
     "window.switch_on_hover": {"zh": "悬停打开切换菜单", "en": "Open switch menu on hover", "fr": "Ouvrir le menu de bascule au survol"},

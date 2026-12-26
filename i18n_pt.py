@@ -672,7 +672,7 @@ TRANSLATIONS = {
     "explorer.go_up": "Vá para a pasta dos pais",
     "explorer.go_home": "Voltar para a pasta de trabalho (o caminho do projeto no diretório)",
     "explorer.path_placeholder": "Pasta atual (editável, Enter to go)",
-    "explorer.double_click_enter": "Clique duas vezes em uma pasta para digitá-la (padrão: expandir)",
+    "explorer.double_click_enter": "Abrir pastas com um clique duplo",
     "window.show_window_list": "Mostrar lista de janelas",
     "window.hide_window_list": "Ocultar a lista de janelas",
     "window.switch_on_hover": "Abrir menu de janelas ao passar o ponteiro",

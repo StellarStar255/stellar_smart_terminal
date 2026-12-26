@@ -672,7 +672,7 @@ TRANSLATIONS = {
     "explorer.go_up": "상위 폴더로 이동",
     "explorer.go_home": "작업 폴더로 돌아가기(디렉터리에 지정한 프로젝트 경로)",
     "explorer.path_placeholder": "현재 폴더(경로를 입력하고 Enter로 이동)",
-    "explorer.double_click_enter": "폴더를 두 번 클릭하여 들어가기(기본값: 펼치기)",
+    "explorer.double_click_enter": "폴더를 두 번 클릭하여 들어가기",
     "window.show_window_list": "창 목록 표시",
     "window.hide_window_list": "창 목록 숨기기",
     "window.switch_on_hover": "마우스를 올리면 전환 메뉴 열기",

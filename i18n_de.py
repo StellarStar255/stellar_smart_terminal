@@ -672,7 +672,7 @@ TRANSLATIONS = {
     "explorer.go_up": "Gehen Sie zum Elternordner",
     "explorer.go_home": "Zurück zum Arbeitsordner (der Projektpfad im Verzeichnis)",
     "explorer.path_placeholder": "Aktueller Ordner (editierbar, Enter to go)",
-    "explorer.double_click_enter": "Doppelklicken Sie auf einen Ordner, um ihn einzugeben (standardmäßig: erweitern)",
+    "explorer.double_click_enter": "Ordner per Doppelklick öffnen",
     "window.show_window_list": "Fensterliste anzeigen",
     "window.hide_window_list": "Fensterliste verstecken",
     "window.switch_on_hover": "Wechselmenü bei Mauszeigerkontakt öffnen",

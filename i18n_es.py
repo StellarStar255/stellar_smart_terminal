@@ -709,7 +709,7 @@ TRANSLATIONS = {
     "explorer.go_up": "Ir a la carpeta superior",
     "explorer.go_home": "Volver a la carpeta de trabajo (la ruta del proyecto indicada en Directorio)",
     "explorer.path_placeholder": "Carpeta actual (edite la ruta y pulse Intro para ir)",
-    "explorer.double_click_enter": "Entrar en una carpeta con doble clic (por defecto se expande)",
+    "explorer.double_click_enter": "Entrar en una carpeta con doble clic",
     "window.show_window_list": "Mostrar lista de ventanas",
     "window.hide_window_list": "Ocultar lista de ventanas",
     "window.switch_on_hover": "Abrir el menú de ventanas al pasar el cursor",

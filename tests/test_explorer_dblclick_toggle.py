@@ -487,6 +487,7 @@ class ExplorerDoubleClickToggleTest(unittest.TestCase):
             self.assertTrue(tree.isExpanded(self._sub_index()))
 
     def test_double_click_toggles_loaded_folder(self):
+        self.panel._dblclick_enter = False
         # 预热：第一下双击 Qt 可能因 pressedIndex 未就绪而当成单击，
         # 最多两下把目录弄到展开态并装载子项
         for _ in range(2):

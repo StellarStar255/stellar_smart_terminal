@@ -900,8 +900,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
     CONFIG_KEY_SHOW_HIDDEN = 'explorer_show_hidden'
     # 是否隐藏 .DS_Store / __pycache__ 这类系统垃圾（默认隐藏）
     CONFIG_KEY_HIDE_JUNK = 'explorer_hide_junk'
-    # 双击目录是"进入那一层（换根）"还是"就地展开"。默认展开 —— 换根是
-    # 改变浏览方式的大动作，得用户自己选。
+    # 默认双击进入目录，取消勾选后在树中展开或收起。
     CONFIG_KEY_DBLCLICK_ENTER = 'explorer_double_click_enter'
     # 排序方式 / 升降序的键名
     CONFIG_KEY_SORT_KEY = 'explorer_sort_key'
@@ -929,7 +928,7 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
         self._hide_junk = bool(cfg.get(
             self.CONFIG_KEY_HIDE_JUNK, True))
         self._dblclick_enter = bool(cfg.get(
-            self.CONFIG_KEY_DBLCLICK_ENTER, False))
+            self.CONFIG_KEY_DBLCLICK_ENTER, True))
         # 排序方式（默认按名称升序），从配置读取
         self._sort_key, self._sort_desc = self._load_sort(cfg)
 
@@ -2620,7 +2619,6 @@ class ExplorerPanel(QWidget, explorer_common.TransferJobHost):
                 # 见头部的「上一级」按钮 —— 否则用户就被困在里面了。
                 self.set_root_path(file_path)
             else:
-                # 默认：就地展开/收起，跟以前一样
                 self.tree_view.setExpanded(index,
                                            not self.tree_view.isExpanded(index))
             return
