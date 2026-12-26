@@ -394,12 +394,26 @@ extension Link {
                 stage("PASS")
                 return
             }
+            let prompt = "🎵\n› hello\n  GPT-5 · Studio\n  ? for shortcuts"
+            precondition(InputProgram.detect(nil, screen: prompt, cursor: 5) == .codex)
+            for hint in ["ssh", "editor", "shell"] {
+                precondition(InputProgram.detect(hint, screen: prompt, cursor: 5)?.prefersConversation == false)
+            }
+            precondition(InputProgram.detect(nil, screen: "❯ hi\n─────\n? for shortcuts", cursor: 2) == .claude)
+            precondition(InputProgram.detect(nil, screen: prompt + "\n❯ ", cursor: prompt.utf16.count + 3) == .shell)
+            precondition(InputProgram.detect(nil, screen: prompt, cursor: nil) == nil)
             checkCursorEditing()
             checkPaneSignals()
             checkPhotoHistory()
             prefer(saved!.pin)
             groupComputer(saved!, name: "Reading Room")
             precondition(!conversationInput)
+            inputProgram = .codex
+            precondition(conversationInput && setConversationInput(false, from: menuContext))
+            precondition(!conversationInput)
+            inputProgram = .claude
+            precondition(conversationInput)
+            inputProgram = .shell
             precondition(setConversationInput(true, from: menuContext))
             precondition(conversationInput)
             draft = "unfinished"
@@ -458,7 +472,11 @@ extension Link {
         choose(previousPane!)
         await until { self.target == moving && !self.switching }
         precondition(previousPane?.id == priorTarget)
-        precondition(draft == "unfinished")
+        precondition(draft == "unfinished" && conversationInput)
+        inputProgram = .codex
+        precondition(!conversationInput && setConversationInput(true, from: menuContext))
+        inputProgram = .shell
+        precondition(setConversationInput(false, from: menuContext) && !conversationInput)
         precondition(restoredDraftInfo != nil)
         stage("pending input")
         unconfirmed = Submission(target: target, key: draftKey, execute: false, content: "viola")

@@ -695,19 +695,67 @@ final class Link: ObservableObject {
     @Published private(set) var draftWarning = ""
     @Published private(set) var delivery = ""
     private var draftKey: DraftKey?
-    // An explicit choice for this pane only. Never route other shells into
-    // a saved, autocorrecting editor based on prompt text or a display name.
-    @Published private var conversationPanes: Set<DraftKey> = []
+    enum InputProgram: String {
+        case codex, claude, gemini, opencode, agy, shell, ssh, editor
+
+        var prefersConversation: Bool {
+            switch self {
+            case .shell, .ssh, .editor: false
+            default: true
+            }
+        }
+
+        // Older hosts and wrappers may lack a foreground process hint.
+        // Inspect only the live prompt and footer, never a title or scrollback.
+        static func detect(_ hint: String?, screen: String, cursor: Int?) -> Self? {
+            if let hint, let program = Self(rawValue: hint) { return program }
+            let text = screen as NSString
+            guard let cursor, (0...text.length).contains(cursor) else { return nil }
+            let row = text.lineRange(for: NSRange(location: cursor, length: 0))
+            let prompt = text.substring(with: row).trimmingCharacters(in: .whitespacesAndNewlines)
+            let start = NSMaxRange(row)
+            let footer = text.substring(with: NSRange(location: start, length: min(800, text.length - start)))
+                .lowercased().split(separator: "\n", omittingEmptySubsequences: false).prefix(8).joined(separator: "\n")
+            if prompt.hasPrefix("›") && (prompt.contains("Ask Codex") || footer.contains("for agents")
+                || footer.contains("for shortcuts") || footer.contains("context left")
+                || (footer.contains("gpt-") && footer.contains(" · "))) { return .codex }
+            if prompt.hasPrefix("❯") || prompt.hasPrefix(">") {
+                if footer.contains("shift+tab to cycle") || footer.contains("bypass permissions")
+                    || (footer.contains("───") && footer.contains("? for shortcuts")) { return .claude }
+                if prompt.contains("Type your message") && footer.contains("gemini-") { return .gemini }
+            }
+            return .shell
+        }
+    }
+
+    @Published private(set) var inputProgram: InputProgram = .shell
+    // Only deviations from the program default are stored, newest first.
+    @Published private var inputOverrides: [String] = []
+    private var temporaryOverrides: Set<String> = []
+    private func modeID(_ key: DraftKey) -> String { Self.positionID(key) + "." + inputProgram.rawValue }
+
     var conversationInput: Bool {
-        guard let draftKey else { return false }
-        return conversationPanes.contains(draftKey)
+        guard let key = draftKey else { return false }
+        let id = modeID(key)
+        let changed = key.persistent ? inputOverrides.contains(id) : temporaryOverrides.contains(id)
+        return inputProgram.prefersConversation != changed
     }
 
     func setConversationInput(_ enabled: Bool, from origin: MenuContext) -> Bool {
         guard acceptsMenu(origin, allowed: composerContext != nil && !inputBusy && frozen == nil),
               let key = composerDestination else { return false }
-        if enabled { conversationPanes.insert(key) }
-        else { conversationPanes.remove(key) }
+        let id = modeID(key)
+        let changed = enabled != inputProgram.prefersConversation
+        if key.persistent {
+            var values = inputOverrides.filter { $0 != id }
+            if changed { values.insert(id, at: 0) }
+            inputOverrides = Array(values.prefix(256))
+            UserDefaults.standard.set(inputOverrides, forKey: "phone.inputModes." + key.computer)
+        } else {
+            objectWillChange.send()
+            if changed { temporaryOverrides.insert(id) }
+            else { temporaryOverrides.remove(id) }
+        }
         return true
     }
 
@@ -2686,6 +2734,7 @@ final class Link: ObservableObject {
         UserDefaults.standard.removeObject(forKey: "favoriteProjects." + saved.pin)
         UserDefaults.standard.removeObject(forKey: "pinnedPanes." + saved.pin)
         UserDefaults.standard.removeObject(forKey: "recentSessions." + saved.pin)
+        UserDefaults.standard.removeObject(forKey: "phone.inputModes." + saved.pin)
         UserDefaults.standard.removeObject(forKey: "paneAliases." + saved.pin)
         aliases = [:]
         recentSessions = []
@@ -2960,6 +3009,7 @@ final class Link: ObservableObject {
         issue = nil
         restoredPane = false
         expectedSession = savedConnection ? UserDefaults.standard.string(forKey: "lastPane." + invite.pin) : nil
+        inputOverrides = UserDefaults.standard.stringArray(forKey: "phone.inputModes." + invite.pin) ?? []
         aliases = UserDefaults.standard.dictionary(forKey: "paneAliases." + invite.pin) as? [String: String] ?? [:]
         recentSessions = UserDefaults.standard.stringArray(forKey: "recentSessions." + invite.pin) ?? []
         pinnedPanes = UserDefaults.standard.stringArray(forKey: "pinnedPanes." + invite.pin) ?? []
@@ -3224,7 +3274,12 @@ final class Link: ObservableObject {
                             self.showDelivery("")
                             self.target = id
                         }
+                        let previousKey = self.draftKey
                         if !self.missingSession { self.loadDraft(session: sessionID, target: id) }
+                        let detected = InputProgram.detect(reply["inputProgram"] as? String, screen: text,
+                                                           cursor: reply["cursor"] as? Int)
+                        let program = detected ?? (previousKey == self.draftKey ? self.inputProgram : .shell)
+                        if program != self.inputProgram { self.inputProgram = program }
                         if self.requested == id || !self.panes.contains(where: { $0.id == self.requested }) {
                             if self.switching { self.commandStarted = nil }
                             self.switching = false
@@ -3950,7 +4005,9 @@ final class Link: ObservableObject {
     }
 
     func disconnect(_ reason: String = "已断开连接", retainExpiry: Bool = false, keepReading: Bool = false, preservePreview: Bool = false) {
-        conversationPanes.removeAll()
+        inputProgram = .shell
+        inputOverrides.removeAll()
+        temporaryOverrides.removeAll()
         let pausedAt: ContinuousClock.Instant
         if case .parked(let since) = suspension { pausedAt = since } else { pausedAt = .now }
         clearSuspension()

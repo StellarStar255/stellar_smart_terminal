@@ -3300,3 +3300,39 @@ def test_close_during_route_probe(share, monkeypatch):
     dialog.reject()
     mobile.sip.delete(dialog)
     wait_for(lambda: mobile.sip.isdeleted(probe))
+
+
+@pytest.mark.parametrize("name,expected", [
+    ("codex", "codex"), ("claude", "claude"), ("gemini", "gemini"),
+    ("opencode", "opencode"), ("agy", "agy"), ("bash", "shell"), ("zsh", "shell"),
+    ("ssh", "ssh"), ("nvim", "editor"), ("vim.basic", "editor"),
+    ("node", None), ("codex-tools", None), ("", None),
+])
+def test_phone_input_program_only_reports_known_foreground_names(monkeypatch, name, expected):
+    import task_guard
+    term = SimpleNamespace(_backend=SimpleNamespace(_master_fd=7))
+    monkeypatch.setattr(os, "tcgetpgrp", lambda fd: 42, raising=False)
+    monkeypatch.setattr(task_guard, "process_image", lambda pid: "/tools/" + name)
+    assert mobile.phone_input_program(term) == expected
+    term._ssh_recovery = object()
+    assert mobile.phone_input_program(term) == "ssh"
+
+
+def test_input_program_tracks_foreground_only_with_control(share, monkeypatch):
+    dialog, writes = share
+    program = "codex"
+    monkeypatch.setattr(mobile, "phone_input_program", lambda term: program)
+    phone, frames = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: frames)
+    dialog.approve()
+    wait_for(lambda: "screen" in frames[-1])
+    assert "inputProgram" not in frames[-1]
+    dialog.control.click()
+    wait_for(lambda: frames[-1].get("inputProgram") == "codex")
+    program = "shell"
+    dialog.refresh()
+    wait_for(lambda: frames[-1].get("inputProgram") == "shell")
+    dialog.control.click()
+    wait_for(lambda: "inputProgram" not in frames[-1])
+    assert not writes
+    phone.abort()

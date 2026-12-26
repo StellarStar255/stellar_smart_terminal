@@ -191,6 +191,14 @@ extension Link {
             panes += [track("mix", window), track("drums", "Percussion", true),
                       track("audio", "Live recording and acoustic calibration for the rehearsal")]
         }
+        if ProcessInfo.processInfo.arguments.contains("-ChatDefaults") {
+            draftKey = DraftKey(computer: "studio", pane: "music", persistent: false)
+            let prompt = "› Ask Codex to do anything\n  GPT-5 · Studio\n  ? for shortcuts"
+            screen = prompt
+            cursor = 2
+            inputProgram = InputProgram.detect(nil, screen: prompt, cursor: cursor) ?? .shell
+            return
+        }
         if ProcessInfo.processInfo.arguments.contains("-CursorKeys") {
             draftKey = DraftKey(computer: "studio", pane: "music", persistent: false)
             screen = "› abcdefghij"

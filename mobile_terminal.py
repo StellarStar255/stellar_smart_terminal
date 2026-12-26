@@ -348,6 +348,31 @@ def phone_paste(term, text):
     return term._write_paste(term._prepare_paste_text(value), require_bracketed=True)
 
 
+def phone_input_program(term):
+    """Only send a known program category, never a command line or path."""
+    if getattr(term, "_ssh_recovery", None) is not None:
+        return "ssh"
+    fd = getattr(getattr(term, "_backend", None), "_master_fd", None)
+    if not isinstance(fd, int) or fd < 0 or not hasattr(os, "tcgetpgrp"):
+        return None
+    try:
+        group = os.tcgetpgrp(fd)
+        if group <= 0:
+            return None
+        from task_guard import process_image
+        name = os.path.basename(process_image(group) or "").lower()
+    except (OSError, AttributeError, ValueError):
+        return None
+    if name in {"codex", "claude", "gemini", "opencode", "agy", "ssh"}:
+        return name
+    if name in {"vim", "nvim", "vi", "nano", "emacs", "vim.basic", "vim.tiny"}:
+        return "editor"
+    if name in {"sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "pwsh", "nu"}:
+        return "shell"
+    # A launcher such as node, or tmux, may host different programs.
+    return None
+
+
 def phone_screen(screen, include_cursor):
     """Map terminal cells to a TextKit UTF-16 position within the same snapshot."""
     rows = [line.rstrip() for line in screen.display]
@@ -2888,6 +2913,8 @@ class Pairing(QDialog):
             else:
                 self.missing_session = False
                 frame["session"] = self.session_id(self.selected)
+                if allowed and (program := phone_input_program(term)):
+                    frame["inputProgram"] = program
             frame["target"] = self.selected
             if self.background_grants and self.permits_preview(self.phone, self.selected):
                 self.refresh_background()
@@ -2914,7 +2941,7 @@ class Pairing(QDialog):
             waiting_ack = self.inflight and now < self.inflight[1]
             if (self.last and (waiting_ack or now - self.last_frame_at < interval)
                     and all(frame.get(k) == self.last.get(k) for k in (
-                        "target", "session", "waiting", "control", "paused", "temporaryReadOnly", "images",
+                        "target", "session", "inputProgram", "waiting", "control", "paused", "temporaryReadOnly", "images",
                         "inputState", "inputRevision", "returnTicket", "shareDeadline", "projects", "backgroundSessions", "scrollback"))):
                 self.deferred = True
                 return

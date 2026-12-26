@@ -249,6 +249,17 @@ final class MenuTests: XCTestCase {
         XCTAssertEqual(keys.label, after)
     }
 
+    func testAutomaticConversation() {
+        let app = launch(["-ChatDefaults"])
+        XCTAssertTrue(app.buttons["打开对话输入"].firstMatch.waitForExistence(timeout: 4))
+        app.descendants(matching: .any)["terminal.output"].firstMatch.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["draft.inline"].firstMatch.waitForExistence(timeout: 4))
+        app.buttons["收起"].firstMatch.tap()
+        app.buttons["更多输入方式"].firstMatch.tap()
+        item("切回实时输入", in: app).tap()
+        XCTAssertTrue(app.buttons["打开键盘"].firstMatch.waitForExistence(timeout: 3))
+    }
+
     func testConversationInput() {
         let app = launch(["-CursorKeys"])
         let more = app.buttons["更多输入方式"].firstMatch

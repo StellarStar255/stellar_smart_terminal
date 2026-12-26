@@ -117,6 +117,7 @@ private struct PaneMenuState: Equatable {
 }
 
 private struct InputMenuState: Equatable {
+    let program: Link.InputProgram
     let origin: Link.MenuContext
     let busy, landscape, replies, commands, photos, pasted, conversation: Bool
 }
@@ -1811,8 +1812,9 @@ struct Console: View {
     }
 
     private func conversationAction(_ origin: Link.MenuContext, active: Bool) -> some View {
-        Button(active ? "切回实时输入" : "对话输入", systemImage: active ? "terminal" : "text.bubble") {
-            guard !busy, link.setConversationInput(!active, from: origin) else { return }
+        let program = link.inputProgram
+        return Button(active ? "切回实时输入" : "对话输入", systemImage: active ? "terminal" : "text.bubble") {
+            guard !busy, link.inputProgram == program, link.setConversationInput(!active, from: origin) else { return }
             if !active { openDraft(from: origin) }
         }.disabled(busy || link.composerContext == nil)
     }
@@ -1821,7 +1823,7 @@ struct Console: View {
         HStack(spacing: 2) {
             let origin = link.menuContext
             let conversation = link.conversationInput
-            StableMenu(state: InputMenuState(origin: origin,
+            StableMenu(state: InputMenuState(program: link.inputProgram, origin: origin,
                 busy: busy, landscape: landscape, replies: landscape ? landscapeReplies : showReplies,
                 commands: link.composerDestination?.persistent == true,
                 photos: link.acceptsPhotos && link.retryPhoto == nil, pasted: !link.pastedPhotos.isEmpty,
@@ -2486,6 +2488,10 @@ struct Console: View {
             highlightTarget = true
             do { try await Task.sleep(for: .seconds(3)) } catch { return }
             highlightTarget = false
+        }
+        .onChange(of: link.inputProgram) { _, _ in
+            // Leave the draft intact, but require a new tap before typing into another program.
+            if typing || editingDraft { endEditing() }
         }
         .onChange(of: link.menuContext) { _, _ in
             gallery = nil
