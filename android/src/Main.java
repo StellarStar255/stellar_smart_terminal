@@ -43,6 +43,8 @@ public final class Main extends Activity implements Link.Events {
   private boolean savedLink;
   private TextView switcher, reading, latest;
   private LinearLayout sidebar;
+  private PaneOrder paneOrder;
+  private PaneList paneList;
   private String paneSignature = "";
   private boolean wide;
   private ReaderDialog reader;
@@ -310,6 +312,7 @@ public final class Main extends Activity implements Link.Events {
                       "从本机移除「" + display + "」的配对记录？",
                       () -> {
                         vault.remove(pin);
+                        prefs.edit().remove("paneOrder." + pin).apply();
                         home("");
                       }));
       more.setTextSize(22);
@@ -541,14 +544,20 @@ public final class Main extends Activity implements Link.Events {
     if (!wide) return;
     String signature = target + ":" + panes;
     if (signature.equals(paneSignature)) return;
+    if (paneList.defer(
+        () -> {
+          if (frame != null) updateSidebar(frame.optJSONArray("panes"));
+        })) return;
     paneSignature = signature;
     sidebar.removeAllViews();
     TextView heading = label("共享终端", 16, MUTED);
+    if (panes != null && panes.length() > 1) {
+      heading.setText("共享终端  ·  长按排序");
+      heading.setTextSize(14);
+    }
     heading.setPadding(dp(10), dp(10), 0, dp(16));
     sidebar.addView(heading);
-    for (int i = 0; panes != null && i < panes.length(); i++) {
-      JSONObject pane = panes.optJSONObject(i);
-      if (pane == null) continue;
+    for (JSONObject pane : paneOrder.sorted(panes)) {
       String id = pane.optString("id");
       boolean current = id.equals(target);
       boolean waiting = "waiting".equals(pane.optString("state"));
@@ -582,12 +591,18 @@ public final class Main extends Activity implements Link.Events {
       row.setSelected(current);
       row.setFocusable(true);
       row.setOnClickListener(v -> selectPane(id));
-      sidebar.addView(row);
+      paneList.addPane(row, PaneOrder.identity(pane));
     }
   }
 
   private void selectPane(String id) {
-    if (target.equals(id) || id.isEmpty() || link == null) return;
+    if (target.equals(id) || id.isEmpty() || link == null || frame == null) return;
+    // A pane can close while a touch is held or the picker is open.
+    if (paneOrder.sorted(frame.optJSONArray("panes")).stream()
+        .noneMatch(pane -> id.equals(pane.optString("id")))) {
+      notice("该终端已不再共享");
+      return;
+    }
     if (pending != null || preparing || !selecting.isEmpty()) {
       notice("请等待当前操作完成");
       return;
@@ -658,10 +673,18 @@ public final class Main extends Activity implements Link.Events {
             }));
     LinearLayout workspace = box(false, BG, 0);
     root.addView(workspace, flex(true));
-    ScrollView list = new ScrollView(this);
+    paneOrder = new PaneOrder(prefs, link.pin);
     sidebar = box(true, PANEL, 10);
+    PaneList list =
+        new PaneList(
+            sidebar,
+            order -> {
+              paneOrder.save(order);
+              paneSignature = "";
+              updateSidebar(frame.optJSONArray("panes"));
+            });
+    paneList = list;
     list.setBackgroundColor(PANEL);
-    list.addView(sidebar);
     list.setVisibility(View.GONE);
     workspace.addView(list, dp(238), -1);
     LinearLayout content = box(true, BG, 0);
@@ -787,6 +810,7 @@ public final class Main extends Activity implements Link.Events {
                 }
                 if (wide != showList) {
                   wide = showList;
+                  if (!wide) list.finish(false);
                   list.setVisibility(wide ? View.VISIBLE : View.GONE);
                   switcher.setVisibility(wide ? View.GONE : View.VISIBLE);
                   if (frame != null) updateSidebar(frame.optJSONArray("panes"));
@@ -879,9 +903,7 @@ public final class Main extends Activity implements Link.Events {
       return;
     }
     ArrayList<String> rows = new ArrayList<>(), ids = new ArrayList<>();
-    for (int i = 0; i < panes.length(); i++) {
-      JSONObject item = panes.optJSONObject(i);
-      if (item == null) continue;
+    for (JSONObject item : paneOrder.sorted(panes)) {
       String id = item.optString("id"), project = item.optString("project");
       ids.add(id);
       String state =

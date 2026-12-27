@@ -34,7 +34,7 @@ if [[ ${1:-} == --test ]]; then
     sources+=(tests/Checks.java)
     apk=build/Checks.apk
 fi
-aapt2 link -I "$sdk" --manifest "$manifest" --version-code 3 --version-name 0.2.1 -o "$out/raw.apk" "$out/res.zip"
+aapt2 link -I "$sdk" --manifest "$manifest" --version-code 4 --version-name 0.2.2 -o "$out/raw.apk" "$out/res.zip"
 cp=$(IFS=:; echo "${libs[*]}")
 javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$sdk:$ANDROID_HOME/build-tools/35.0.1/core-lambda-stubs.jar" -cp "$cp" -d "$out/classes" "${sources[@]}"
 jar cf "$out/app.jar" -C "$out/classes" .

@@ -6,8 +6,12 @@ import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
 import android.os.Bundle;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.View;
 import android.view.inputmethod.*;
+import android.widget.LinearLayout;
 import java.util.*;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 public final class Checks extends Instrumentation {
@@ -20,6 +24,62 @@ public final class Checks extends Instrumentation {
 
   private void check(boolean ok, String message) {
     if (!ok) throw new AssertionError(message);
+  }
+
+  private void touch(PaneList list, int action, int y) {
+    long now = android.os.SystemClock.uptimeMillis();
+    MotionEvent event = MotionEvent.obtain(now, now, action, 40, y, 0);
+    list.dispatchTouchEvent(event);
+    event.recycle();
+  }
+
+  private void checkPanes(Activity host) {
+    android.content.SharedPreferences prefs = host.getSharedPreferences("order-check", 0);
+    prefs.edit().clear().apply();
+    PaneOrder order = new PaneOrder(prefs, "garden");
+    LinearLayout rows = new LinearLayout(host);
+    rows.setOrientation(LinearLayout.VERTICAL);
+    PaneList list = new PaneList(rows, order::save);
+    rows.addView(new View(host), 200, 40);
+    List<String> clicks = new ArrayList<>();
+    for (String session : Arrays.asList("pine", "elm", "ash")) {
+      View v = new View(host);
+      v.setLayoutParams(new LinearLayout.LayoutParams(200, 80));
+      v.setOnClickListener(view -> clicks.add(session));
+      list.addPane(v, session);
+    }
+    host.setContentView(list);
+    list.measure(
+        View.MeasureSpec.makeMeasureSpec(200, View.MeasureSpec.EXACTLY),
+        View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY));
+    list.layout(0, 0, 200, 320);
+    JSONArray panes = new JSONArray();
+    for (String id : Arrays.asList("pine", "elm", "ash", "lime"))
+      panes.put(Link.json("id", "new-" + id, "session", id, "name", "Shell"));
+    for (int action : new int[] {MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_UP}) {
+      touch(list, MotionEvent.ACTION_DOWN, 80);
+      check(rows.getChildAt(1).performLongClick(), "start pane drag");
+      touch(list, MotionEvent.ACTION_MOVE, 240);
+      touch(list, action, 240);
+      check(clicks.isEmpty(), "drag selected pane");
+      check(
+          order
+              .sorted(panes)
+              .get(0)
+              .optString("session")
+              .equals(action == MotionEvent.ACTION_UP ? "elm" : "pine"),
+          "cancel or drop");
+    }
+    List<JSONObject> loaded = new PaneOrder(prefs, "garden").sorted(panes);
+    check(
+        loaded.get(2).optString("id").equals("new-pine")
+            && loaded.get(3).optString("id").equals("new-lime"),
+        "reconnect and append");
+    panes.remove(1);
+    check(order.sorted(panes).get(0).optString("session").equals("ash"), "closed pane");
+    check(
+        new PaneOrder(prefs, "library").sorted(panes).get(0).optString("session").equals("pine"),
+        "separate computers");
   }
 
   public void onStart() {
@@ -77,6 +137,7 @@ public final class Checks extends Instrumentation {
       runOnMainSync(
           () -> {
             try {
+              checkPanes(host);
               LiveInput field = new LiveInput(host, (type, text) -> sent.add(type + " " + text));
               host.setContentView(field);
               field.requestFocus();
