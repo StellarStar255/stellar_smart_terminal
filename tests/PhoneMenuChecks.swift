@@ -125,6 +125,35 @@ final class MenuTests: XCTestCase {
         }
     }
 
+    func testShortReaderWheel() {
+        let app = launch(["-ShortReader"])
+        let output = app.textViews.firstMatch
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.34))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.59))
+        XCTAssertTrue(output.waitForExistence(timeout: 5))
+        XCTAssertEqual(output.value as? String, "Latest orchard")
+        start.press(forDuration: 0.08, thenDragTo: end)
+        XCTAssertEqual(output.value as? String, "Earlier orchard")
+        end.press(forDuration: 0.08, thenDragTo: start)
+        XCTAssertEqual(output.value as? String, "Latest orchard")
+    }
+
+    func testReaderTopEdge() throws {
+        let app = launch(["-EdgeReader"])
+        let output = app.descendants(matching: .textView)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "peakY_")).firstMatch
+        XCTAssertTrue(output.waitForExistence(timeout: 5))
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.27))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.68))
+        for _ in 0..<3 {
+            start.press(forDuration: 0.08, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+        let peak = try XCTUnwrap(Int(output.identifier.dropFirst("peakY_".count)))
+        print("Peak reader origin", peak)
+        XCTAssertGreaterThanOrEqual(peak, -1)
+        XCTAssertLessThanOrEqual(peak, 1)
+    }
+
     func testScrollReader() throws {
         let app = launch(["-ScrollReader"])
         let output = app.descendants(matching: .textView)

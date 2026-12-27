@@ -3532,10 +3532,29 @@ final class Link: ObservableObject {
     private var wheelDepth = 0
     private var wheelUp = false
     private var reverseAfterAck = false
+    private var pendingDragUp: Bool?
+
+    func cancelDragWheel() { pendingDragUp = nil }
+
+    func dragWheel(up: Bool) {
+        guard canScrollApplication else { return }
+        if remoteScrolling && loadingHistory {
+            // Coalesce travel while waiting. Release cancels only the
+            // gesture, leaving explicit return-to-bottom requests intact.
+            returnBudget = 0
+            reverseAfterAck = false
+            pendingDragUp = up
+        } else if up {
+            readEarlier()
+        } else {
+            readNewer()
+        }
+    }
 
     // Keep only the last direction while one wheel request is in flight.
     // Never replay a backlog after a direction change or connection delay.
     private func deferWheel(up: Bool) -> Bool {
+        cancelDragWheel()
         guard remoteScrolling else { return false }
         returnBudget = 0
         guard loadingHistory else { return false }
@@ -3592,6 +3611,7 @@ final class Link: ObservableObject {
     }
 
     func returnToBottom() {
+        cancelDragWheel()
         guard remoteScrolling, canScrollApplication, historyError.isEmpty,
               wheelDepth > 0 || loadingHistory else { frozen = nil; return }
         // A TUI acknowledges delivery, not the actual distance scrolled.
@@ -3643,6 +3663,7 @@ final class Link: ObservableObject {
         if !replay.isEmpty { replay = []; replayIndex = 0 }
         if remoteScrolling { remoteScrolling = false }
         wheelDepth = 0
+        cancelDragWheel()
         reverseAfterAck = false
         returnBudget = 0
         if inlineHistory { inlineHistory = false }
@@ -3678,6 +3699,8 @@ final class Link: ObservableObject {
         historyTicket = nil
         loadingHistory = false
         if remoteScrolling {
+            let drag = pendingDragUp
+            cancelDragWheel()
             let reverse = reverseAfterAck
             reverseAfterAck = false
             guard reply["scrolled"] as? Bool == true else {
@@ -3686,7 +3709,8 @@ final class Link: ObservableObject {
                 return
             }
             wheelDepth = max(0, wheelDepth + (wheelUp ? 1 : -1))
-            if reverse && canScrollApplication { scrollApplication(up: !wheelUp) }
+            if let drag, (drag || wheelDepth > 0), canScrollApplication { scrollApplication(up: drag) }
+            else if reverse && canScrollApplication { scrollApplication(up: !wheelUp) }
             else if wheelDepth == 0 { frozen = nil }
             else if returnBudget > 0 {
                 if !wheelUp { returnBudget -= 1 }

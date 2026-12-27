@@ -1050,6 +1050,21 @@ extension Link {
             await until { !self.loadingHistory }
             precondition(!remoteScrolling && frozen == nil && historyError.isEmpty)
         }
+        stage("release cancels pending drag")
+        dragWheel(up: true)
+        dragWheel(up: true)
+        cancelDragWheel()
+        await until { !self.loadingHistory }
+        precondition(wheelDepth == 1 && historyError.isEmpty)
+        readNewer()
+        await until { !self.loadingHistory && !self.remoteScrolling }
+        stage("continuous drag coalesces to one pending step")
+        for _ in 0..<5 { dragWheel(up: true) }
+        await until { !self.loadingHistory && self.screen?.contains("Maple oldest") == true }
+        precondition(wheelDepth == 2 && historyError.isEmpty)
+        for _ in 0..<5 { dragWheel(up: false) }
+        await until { !self.loadingHistory && !self.remoteScrolling }
+        precondition(frozen == nil && historyError.isEmpty)
         readOnly = true
         self.samples = ["First", "Second"]
         readEarlier()

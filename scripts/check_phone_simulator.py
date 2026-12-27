@@ -84,7 +84,9 @@ def peer(folder, *, stress=False, relay=False, soak=False):
         panes[1].screen = CompatibleHistoryScreen(60, 6, history=20)
         application = pyte.Stream(panes[1].screen)
         application.feed("\x1b[?1049h\x1b[?1000h\x1b[?1006hMaple current")
-        events = [(b"\x1b[<64;31;4M" * 3, "earlier"), (b"\x1b[<65;31;4M" * 3, "current")] * 10
+        up, down = b"\x1b[<64;31;4M" * 3, b"\x1b[<65;31;4M" * 3
+        events = [(up, "earlier"), (down, "current")] * 11
+        events += [(up, "earlier"), (up, "oldest"), (down, "earlier"), (down, "current")]
 
         def wheel(data):
             if not events or events[0][0] != data:

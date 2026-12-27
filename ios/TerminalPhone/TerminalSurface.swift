@@ -205,6 +205,7 @@ struct TerminalSurface: UIViewRepresentable {
     func makeUIView(context: Context) -> Surface { Surface() }
 
     func updateUIView(_ view: Surface, context: Context) {
+        view.pinReaderEdges()
         view.regions = regions
         regions.surface = view
         view.render(screen, colors: colors, cursor: cursor, size: size, holdCaret: holdCaret,
@@ -243,6 +244,24 @@ struct TerminalSurface: UIViewRepresentable {
     }
 
     final class Surface: UIView {
+        // SwiftUI's size-based bounce still stretches long screens. Only
+        // configure the enclosing reader, never the text or code subviews.
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil { pinReaderEdges() }
+        }
+
+        func pinReaderEdges() {
+            var ancestor = superview
+            while let view = ancestor {
+                if let reader = view as? UIScrollView {
+                    if reader.bounces { reader.bounces = false }
+                    return
+                }
+                ancestor = view.superview
+            }
+        }
+
         // Reuse TextKit 1 layout across measurements of the same snapshot.
         let output = TerminalOutput(usingTextLayoutManager: false)
         var inspect: (String, Int) -> Void = { _, _ in }

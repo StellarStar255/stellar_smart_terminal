@@ -80,9 +80,17 @@ sed -i '' '/edge.isHidden =/a\
         accessibilityValue = bounds.minX > 8 ? "panned" : "leading"
 ' TerminalPhone/TerminalLayout.swift
 # XCTest clips tall text views to the screen. Report the actual content origin.
+sed -i '' '/var top: CGFloat = 0/a\
+        var peakY: CGFloat = -100000
+' TerminalPhone/TerminalReader.swift
 sed -i '' '/viewport.top = frame.minY/a\
+        if ProcessInfo.processInfo.arguments.contains("-EdgeReader") { viewport.peakY = max(viewport.peakY, frame.minY); regions.surface?.output.accessibilityIdentifier = "peakY_\\(Int(viewport.peakY))" }\
         if ProcessInfo.processInfo.arguments.contains("-ScrollReader") { regions.surface?.output.accessibilityIdentifier = "readerY_\\(Int(frame.minY))" }
 ' TerminalPhone/TerminalReader.swift
+# Stand in for a full-screen application with no local scroll range.
+sed -i '' '/func dragWheel(up: Bool) {/a\
+        if ProcessInfo.processInfo.arguments.contains("-ShortReader") { remoteScrolling = true; screen = up ? "Earlier orchard" : "Latest orchard"; return }
+' TerminalPhone/Link.swift
 # Record accepted keys without a connection, only in the gesture fixture.
 sed -i '' '/^        keystrokes.append(value)/i\
         if ProcessInfo.processInfo.arguments.contains("-CursorKeys"), let key = value["key"] { delivery += String(key.prefix(1)); return }
@@ -222,6 +230,19 @@ extension Link {
             panes.append(Pane(session: "brass", state: "failed", id: "horn", name: "Horn"))
             panes.append(Pane(session: "mallets", state: "waiting", id: "bells", name: "Bells"))
             panes.append(Pane(session: "percussion", state: "waiting", id: "drums", name: "Drums"))
+            return
+        }
+        if ProcessInfo.processInfo.arguments.contains("-ShortReader") {
+            history = nil
+            readOnly = false
+            screenScope = (target, "music", "orchard")
+            wheelEnabled = true
+            screen = "Latest orchard"
+            return
+        }
+        if ProcessInfo.processInfo.arguments.contains("-EdgeReader") {
+            screen = (0..<48).map { "Orchard row \($0)" }.joined(separator: "\n")
+            cursor = screen?.utf16.count
             return
         }
         if ProcessInfo.processInfo.arguments.contains("-ScrollReader") {

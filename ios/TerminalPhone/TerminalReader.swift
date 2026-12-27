@@ -31,8 +31,16 @@ struct TerminalReader: View {
         var bottom: CGFloat = 0
         var horizontal: CGFloat = 0
         var dragging = false
-        var wheelTranslation: CGFloat?
-        var lastWheelUp = false
+        var translation = CGSize.zero
+        var travel: CGFloat = 0
+        var lastWheelUp: Bool?
+
+        func resetDrag() {
+            dragging = false
+            translation = .zero
+            travel = 0
+            lastWheelUp = nil
+        }
         var pending: (revision: UUID?, extent: CGFloat, horizontal: CGFloat)?
     }
 
@@ -40,6 +48,7 @@ struct TerminalReader: View {
         let frame: CGRect
         let revision: UUID?
     }
+    @GestureState private var touching = false
     @State private var viewport = Viewport()
     @State private var atTop = true
     @State private var historyHint = false
@@ -82,6 +91,43 @@ struct TerminalReader: View {
     private var replayText: String? {
         guard let link = historyLink, link.replay.indices.contains(link.replayIndex) else { return nil }
         return link.replay[link.replayIndex]
+    }
+
+    private var usesWheel: Bool {
+        historyLink?.canScrollApplication == true && page == nil && replayText == nil
+    }
+
+    private func endDrag() {
+        viewport.resetDrag()
+        historyLink?.cancelDragWheel()
+    }
+
+    private func trackEdge(_ translation: CGSize) {
+        // Like Android, count only movement at the edge. Local panning
+        // should neither send a wheel event nor delay a reversal.
+        let dy = translation.height - viewport.translation.height
+        let dx = translation.width - viewport.translation.width
+        viewport.translation = translation
+        guard dy != 0 || dx != 0 else { return }
+        let up = dy > 0
+        guard let link = historyLink, usesWheel, !historyBlocked, !composing,
+              initialSize == nil, abs(dy) > abs(dx),
+              up ? viewport.top >= -1 : (viewport.bottom <= 1 && link.remoteScrolling) else {
+            viewport.travel = 0
+            viewport.lastWheelUp = nil
+            historyLink?.cancelDragWheel()
+            return
+        }
+        if viewport.travel * dy < 0 || viewport.lastWheelUp != up {
+            link.cancelDragWheel()
+            if viewport.travel * dy < 0 { viewport.travel = 0 }
+        }
+        viewport.travel += dy
+        guard abs(viewport.travel) >= (viewport.lastWheelUp == up ? 64 : 26) else { return }
+        viewport.lastWheelUp = up
+        viewport.travel = 0
+        if up { typing = false }
+        link.dragWheel(up: up)
     }
 
     private func earlier() {
@@ -195,7 +241,6 @@ struct TerminalReader: View {
                         })
                         .id("screen")
                 }
-                .scrollBounceBehavior(historyLink?.canScrollApplication == true ? .basedOnSize : .always, axes: .vertical)
                 .overlay(alignment: .top) { historyStatus }
                 .task(id: historyHint) {
                     guard historyHint else { return }
@@ -212,38 +257,18 @@ struct TerminalReader: View {
                     }
                 }
                 .simultaneousGesture(DragGesture(minimumDistance: 4)
+                    .updating($touching) { _, active, _ in active = true }
                     .onChanged { value in
                         viewport.dragging = true
-                        // Consume only vertical overscroll. Let SwiftUI pan the
-                        // visible content first, including wrapped wide rows.
-                        if let link = historyLink, link.canScrollApplication, page == nil,
-                           link.replay.isEmpty, !historyBlocked, !composing, initialSize == nil,
-                           abs(value.translation.height) > abs(value.translation.width) {
-                            let dy = value.translation.height
-                            let distance = dy - (viewport.wheelTranslation ?? 0)
-                            let reversing = viewport.wheelTranslation != nil && (distance > 0) != viewport.lastWheelUp
-                            let threshold = viewport.wheelTranslation == nil || reversing ? 30.0 : 72.0
-                            if distance >= threshold && viewport.top >= -4 {
-                                viewport.wheelTranslation = dy
-                                viewport.lastWheelUp = true
-                                earlier()
-                            } else if distance <= -threshold && viewport.bottom <= 2 && link.remoteScrolling {
-                                viewport.wheelTranslation = dy
-                                viewport.lastWheelUp = false
-                                link.readNewer()
-                            }
-                        }
+                        trackEdge(value.translation)
                         if viewport.pending != nil { viewport.pending = nil }
                         if value.translation.height > 6 && viewport.bottom - viewport.top > 1 && viewport.bottom > 1 && frozen == nil { frozen = screen }
                     }
                     .onEnded { value in
-                        viewport.dragging = false
-                        if viewport.wheelTranslation != nil {
-                            viewport.wheelTranslation = nil
-                            return
-                        }
+                        defer { endDrag() }
+                        if viewport.lastWheelUp != nil { return }
                         let delta = value.translation
-                        if viewport.top >= -4 && delta.height > max(24, abs(delta.width)) && initialSize == nil {
+                        if !usesWheel && viewport.top >= -4 && delta.height > max(24, abs(delta.width)) && initialSize == nil {
                             earlier()
                             return
                         }
@@ -253,12 +278,16 @@ struct TerminalReader: View {
                             swipe(value.translation)
                         }
                         if let link = historyLink, link.remoteScrolling || !link.replay.isEmpty {
-                            if viewport.bottom <= 2 && -delta.height > max(24, abs(delta.width)) &&
+                            if !usesWheel && viewport.bottom <= 2 && -delta.height > max(24, abs(delta.width)) &&
                                 initialSize == nil && !historyBlocked && !composing {
                                 link.readNewer()
                             }
                         } else if value.translation.height < -6 && viewport.bottom <= 2 && frozen != nil { frozen = nil }
                     })
+                .onChange(of: touching) { _, active in
+                    if !active && viewport.dragging { endDrag() }
+                }
+                .onDisappear { endDrag() }
                 .simultaneousGesture(MagnifyGesture()
                     .onChanged { value in
                         if initialSize == nil { initialSize = size }
