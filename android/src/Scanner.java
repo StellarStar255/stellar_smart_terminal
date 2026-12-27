@@ -19,6 +19,7 @@ public final class Scanner extends Activity implements SurfaceHolder.Callback {
 
   public void onCreate(Bundle state) {
     super.onCreate(state);
+    Rotation.apply(this);
     getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
     FrameLayout root = new FrameLayout(this);
     surface = new SurfaceView(this);

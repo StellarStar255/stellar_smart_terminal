@@ -2,6 +2,8 @@ package dev.stellar.smartterminal.phone;
 
 import android.app.*;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.content.res.Configuration;
 import android.os.Bundle;
 import android.view.KeyEvent;
 import android.view.inputmethod.*;
@@ -52,6 +54,21 @@ public final class Checks extends Instrumentation {
       next.remove("cursor");
       next.put("colors", new org.json.JSONArray("[[0,1,1,0]]"));
       check(!Screen.sameOutput(view, next), "color change");
+      int landscape = Configuration.ORIENTATION_LANDSCAPE;
+      int portrait = Configuration.ORIENTATION_PORTRAIT;
+      check(
+          Rotation.request(0, portrait) == ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
+          "follow system");
+      check(
+          Rotation.request(1, portrait) == ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE,
+          "switch to landscape");
+      check(
+          Rotation.request(2, landscape) == ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,
+          "switch to portrait");
+      check(
+          Rotation.request(1, landscape) == ActivityInfo.SCREEN_ORIENTATION_LOCKED
+              && Rotation.request(2, portrait) == ActivityInfo.SCREEN_ORIENTATION_LOCKED,
+          "keep current rotation");
       Activity host =
           startActivitySync(
               new Intent(getTargetContext(), Host.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));

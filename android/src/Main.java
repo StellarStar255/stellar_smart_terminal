@@ -84,6 +84,12 @@ public final class Main extends Activity implements Link.Events {
     view.setBackground(bg);
   }
 
+  private TextView rotationButton(boolean compact) {
+    TextView button = button("", false, null);
+    Rotation.bind(this, button, compact);
+    return button;
+  }
+
   private TextView button(String text, boolean primary, Runnable action) {
     TextView v = label(text, 15, primary ? BG : TEXT);
     round(v, primary ? GOLD : CARD);
@@ -97,7 +103,7 @@ public final class Main extends Activity implements Link.Events {
     v.setMinWidth(dp(48));
     v.setMinHeight(dp(48));
     v.setPadding(dp(10), dp(6), dp(10), dp(6));
-    v.setOnClickListener(view -> action.run());
+    if (action != null) v.setOnClickListener(view -> action.run());
     v.setFocusable(true);
     LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
     lp.setMargins(dp(2), dp(3), dp(2), dp(3));
@@ -119,6 +125,7 @@ public final class Main extends Activity implements Link.Events {
 
   protected void onCreate(Bundle state) {
     super.onCreate(state);
+    Rotation.apply(this);
     vault = new Vault(this);
     prefs = getSharedPreferences("modes", MODE_PRIVATE);
     root = box(true, BG, 0);
@@ -215,7 +222,12 @@ public final class Main extends Activity implements Link.Events {
     TextView heading = label("Stellar Terminal", 26, TEXT);
     heading.setTypeface(Typeface.DEFAULT_BOLD);
     heading.setPadding(dp(14), 0, 0, 0);
-    brand.addView(heading);
+    heading.setMaxLines(1);
+    heading.setAutoSizeTextTypeUniformWithConfiguration(
+        14, 26, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
+    brand.addView(heading, flex(false));
+    TextView direction = rotationButton(true);
+    brand.addView(direction);
     body.addView(brand);
     if (!message.isEmpty()) {
       TextView warning = label(message, 15, GOLD);
@@ -242,6 +254,7 @@ public final class Main extends Activity implements Link.Events {
           boolean wide = width >= dp(700) && pins.length > 0;
           int limit = Math.min(width, dp(wide ? 940 : 492));
           if (body.getLayoutParams().width == limit) return;
+          Rotation.bind(this, direction, limit < dp(470));
           body.setLayoutParams(new LinearLayout.LayoutParams(limit, -2));
           columns.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
           for (View panel : new View[] {saved, pair})
@@ -634,6 +647,7 @@ public final class Main extends Activity implements Link.Events {
     top.addView(switcher);
     reading = button("阅读", false, this::readOutput);
     top.addView(reading);
+    top.addView(rotationButton(true));
     top.addView(
         button(
             "断开",
