@@ -302,6 +302,19 @@ extension Link {
                 block.contentOffset.x = 40
                 precondition(block.label.text == grid || block.label.text == code)
             }
+            // A pause must hide the caret without replacing the TextKit storage
+            // or losing a code block's independent horizontal scroll position.
+            let marker = NSAttributedString.Key("checkLayoutReuse")
+            view.textStorage.addAttribute(marker, value: "kept", range: NSRange(location: 0, length: 1))
+            for paused in [true, false] {
+                surface.render(source, colors: [[color.location, 2, 0xff9900, -1]],
+                               cursor: paused ? nil : source.utf16.count, size: 14,
+                               holdCaret: false, width: width, paused: paused)
+                surface.layoutIfNeeded()
+                precondition(surface.bar.isHidden == paused)
+                precondition(view.textStorage.attribute(marker, at: 0, effectiveRange: nil) as? String == "kept")
+                precondition(surface.blocks.allSatisfy { $0.view.contentOffset.x == 40 })
+            }
             surface.render(source + "s", cursor: source.utf16.count + 1, size: 14, holdCaret: false, width: width)
             surface.layoutIfNeeded()
             precondition(surface.blocks.allSatisfy { $0.view.contentOffset.x == 40 })

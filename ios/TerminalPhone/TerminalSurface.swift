@@ -195,6 +195,7 @@ struct TerminalSurface: UIViewRepresentable {
     let inspect: (String, Int) -> Void
     let regions: Regions
     var photos: [Link.PastedPhoto] = []
+    var paused = false
 
     final class Regions {
         weak var surface: Surface?
@@ -207,7 +208,7 @@ struct TerminalSurface: UIViewRepresentable {
         view.regions = regions
         regions.surface = view
         view.render(screen, colors: colors, cursor: cursor, size: size, holdCaret: holdCaret,
-                    width: wrap ? availableWidth : nil)
+                    width: wrap ? availableWidth : nil, paused: paused)
         view.showPreviews(photos)
         view.inspect = inspect
         if !enabled { view.input.cancelSpeech() }
@@ -475,6 +476,7 @@ struct TerminalSurface: UIViewRepresentable {
         }
 
         private var offset: Int?
+        private var caretHidden = false
         private var content = ""
         private var lastColors: [[Int]] = []
         private var lastWidth: CGFloat?
@@ -501,8 +503,17 @@ struct TerminalSurface: UIViewRepresentable {
 
         required init?(coder: NSCoder) { fatalError() }
 
-        func render(_ text: String, colors: [[Int]] = [], cursor: Int?, size: CGFloat, holdCaret: Bool, width: CGFloat?) {
-            if colors != lastColors || !content.utf8.elementsEqual(text.utf8) || pointSize != size || lastWidth != width || lastCursor != cursor {
+        func render(_ text: String, colors: [[Int]] = [], cursor: Int?, size: CGFloat, holdCaret: Bool, width: CGFloat?,
+                    paused: Bool = false) {
+            // A drag freezes the existing snapshot. Preserve the protected prompt
+            // row and its mapped offset; only the caret's visibility changes.
+            if caretHidden != paused {
+                caretHidden = paused
+                setNeedsLayout()
+            }
+            let sameText = content.utf8.elementsEqual(text.utf8)
+            let cursor = paused && sameText ? lastCursor : cursor
+            if colors != lastColors || !sameText || pointSize != size || lastWidth != width || lastCursor != cursor {
                 previewDirty = true
                 lastColors = colors
                 lastWidth = width
@@ -656,7 +667,7 @@ struct TerminalSurface: UIViewRepresentable {
                 view.frame = CGRect(x: 0, y: top, width: bounds.width, height: bottom - top)
                 return view.frame
             }
-            bar.isHidden = offset == nil || input.composing
+            bar.isHidden = caretHidden || offset == nil || input.composing
             let end = output.textStorage.length
             let index = min(end, max(0, offset ?? end))
             guard let position = output.position(from: output.beginningOfDocument, offset: index) else { return }

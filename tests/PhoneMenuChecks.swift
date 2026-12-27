@@ -125,6 +125,28 @@ final class MenuTests: XCTestCase {
         }
     }
 
+    func testScrollReader() throws {
+        let app = launch(["-ScrollReader"])
+        let output = app.descendants(matching: .textView)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "readerY_")).firstMatch
+        XCTAssertTrue(output.waitForExistence(timeout: 5))
+        func origin() throws -> Int {
+            try XCTUnwrap(Int(output.identifier.dropFirst("readerY_".count)))
+        }
+        let live = app.buttons["回到底部"].firstMatch
+        XCTAssertFalse(live.exists)
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.62))
+        for _ in 0..<2 {
+            let before = try origin()
+            start.press(forDuration: 0.08, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+            XCTAssertTrue(live.waitForExistence(timeout: 3))
+            XCTAssertGreaterThan(try origin(), before + 30)
+        }
+        live.tap()
+        XCTAssertTrue(live.waitForNonExistence(timeout: 3))
+    }
+
     func testWideReader() {
         let app = launch(["-WideReader"])
         let blocks = app.scrollViews.matching(identifier: "terminal.horizontal")

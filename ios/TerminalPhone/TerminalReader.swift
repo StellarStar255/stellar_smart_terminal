@@ -24,26 +24,35 @@ struct TerminalReader: View {
     var historyBlocked = false
     var openPhotos: ((UUID?) -> Void)?
     var openConversation: (() -> Void)?
-    @State private var top: CGFloat = 0
+    // Gestures need exact offsets, but only crossing the history threshold
+    // changes what SwiftUI displays. Keep per-frame samples out of view state.
+    private final class Viewport {
+        var top: CGFloat = 0
+        var bottom: CGFloat = 0
+        var horizontal: CGFloat = 0
+        var dragging = false
+    }
+    @State private var viewport = Viewport()
+    @State private var atTop = true
     @State private var previousExtent: CGFloat?
-    @State private var horizontal: CGFloat = 0
     @State private var historyHint = false
     @State private var initialSize: Double?
-    @State private var bottom: CGFloat = 0
-    @State private var dragging = false
     @State private var wheelTranslation: CGFloat?
     @State private var lastWheelUp = false
     @State private var followOutput = false
 
     private func moved(_ frame: CGRect, width: CGFloat, height: CGFloat) {
         let distance = frame.maxY - height
-        top = frame.minY
+        viewport.top = frame.minY
+        let nearTop = frame.minY >= -4
+        if nearTop != atTop { atTop = nearTop }
         if !wrap {
-            horizontal = min(1, max(0, -frame.minX / max(1, frame.width - width)))
+            viewport.horizontal = min(1, max(0, -frame.minX / max(1, frame.width - width)))
         }
-        bottom = distance
-        if dragging && distance > 10 && frozen == nil && frame.height > height + 1 { frozen = screen }
-        if distance <= 1 && dragging && initialSize == nil && historyLink?.inlineHistory != true { frozen = nil }
+        viewport.bottom = distance
+        if viewport.dragging && distance > 10 && frozen == nil && frame.height > height + 1 { frozen = screen }
+        if distance <= 1 && viewport.dragging && frozen != nil && initialSize == nil &&
+            historyLink?.inlineHistory != true { frozen = nil }
         if frozen != nil && page == nil && frame.height > height {
             let x = -frame.minX / max(1, frame.width - width)
             let y = -frame.minY / (frame.height - height)
@@ -52,7 +61,7 @@ struct TerminalReader: View {
     }
 
     private func follow(_ reader: ScrollViewProxy) {
-        guard frozen == nil && !dragging else { return }
+        guard frozen == nil && !viewport.dragging else { return }
         if !typing || (cursor == nil && followOutput) {
             reader.scrollTo("screen", anchor: .bottomLeading)
         } else if cursor != nil && !caret.isEmpty {
@@ -76,13 +85,13 @@ struct TerminalReader: View {
         guard link.canReadHistory else { return }
         typing = false
         guard !link.loadingHistory || link.remoteScrolling else { return }
-        previousExtent = max(0, bottom - top)
+        previousExtent = max(0, viewport.bottom - viewport.top)
         link.readEarlier()
     }
 
     @ViewBuilder private var historyStatus: some View {
         if let link = historyLink, historyHint || link.inlineHistory,
-           top >= -4 || link.loadingHistory || !link.historyError.isEmpty || !link.canReadHistory {
+           atTop || link.loadingHistory || !link.historyError.isEmpty || !link.canReadHistory {
             Group {
                 if !link.canReadHistory {
                     Text("请在电脑「共享与权限」中开启「允许读取回滚历史」")
@@ -114,7 +123,8 @@ struct TerminalReader: View {
                                     typing: $typing, composing: $composing, caret: $caret,
                                     sendText: sendText, sendKey: sendKey, inspect: inspect, regions: regions,
                                     photos: frozen == nil && replayText == nil && historyLink?.remoteScrolling != true
-                                        ? historyLink?.inlinePhotos ?? [] : [])
+                                        ? historyLink?.inlinePhotos ?? [] : [],
+                                    paused: frozen != nil && page == nil && replayText == nil && historyLink?.remoteScrolling != true)
                         .overlay(alignment: .topLeading) {
                             // ScrollViewReader uses the layout frame, before visual offsets.
                             // Include nearby text so the caret isn't pinned to an edge.
@@ -176,7 +186,7 @@ struct TerminalReader: View {
                 .task {
                     if let restoredAnchor, frozen != nil, page == nil {
                         await Task.yield()
-                        guard !Task.isCancelled, frozen != nil, !dragging else { return }
+                        guard !Task.isCancelled, frozen != nil, !viewport.dragging else { return }
                         reader.scrollTo("screen", anchor: restoredAnchor)
                     }
                 }
@@ -186,17 +196,17 @@ struct TerminalReader: View {
                 .task(id: page?.revision) {
                     guard page != nil, let previousExtent else { return }
                     do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
-                    guard !dragging, self.previousExtent != nil else { return }
+                    guard !viewport.dragging, self.previousExtent != nil else { return }
                     self.previousExtent = nil
-                    let extent = bottom - top
+                    let extent = viewport.bottom - viewport.top
                     guard extent > 0 else { return }
                     let reveal = min(area.size.height / 3, size * 6)
                     let y = max(0, 1 - (previousExtent + reveal) / extent)
-                    reader.scrollTo("screen", anchor: UnitPoint(x: wrap ? 0 : horizontal, y: y))
+                    reader.scrollTo("screen", anchor: UnitPoint(x: wrap ? 0 : viewport.horizontal, y: y))
                 }
                 .simultaneousGesture(DragGesture(minimumDistance: 4)
                     .onChanged { value in
-                        dragging = true
+                        viewport.dragging = true
                         // Consume only vertical overscroll. Let SwiftUI pan the
                         // visible content first, including wrapped wide rows.
                         if let link = historyLink, link.canScrollApplication, page == nil,
@@ -206,41 +216,41 @@ struct TerminalReader: View {
                             let distance = dy - (wheelTranslation ?? 0)
                             let reversing = wheelTranslation != nil && (distance > 0) != lastWheelUp
                             let threshold = wheelTranslation == nil || reversing ? 30.0 : 72.0
-                            if distance >= threshold && top >= -4 {
+                            if distance >= threshold && viewport.top >= -4 {
                                 wheelTranslation = dy
                                 lastWheelUp = true
                                 earlier()
-                            } else if distance <= -threshold && bottom <= 2 && link.remoteScrolling {
+                            } else if distance <= -threshold && viewport.bottom <= 2 && link.remoteScrolling {
                                 wheelTranslation = dy
                                 lastWheelUp = false
                                 link.readNewer()
                             }
                         }
                         if page != nil { previousExtent = nil }
-                        if value.translation.height > 6 && bottom - top > 1 && bottom > 1 && frozen == nil { frozen = screen }
+                        if value.translation.height > 6 && viewport.bottom - viewport.top > 1 && viewport.bottom > 1 && frozen == nil { frozen = screen }
                     }
                     .onEnded { value in
-                        dragging = false
+                        viewport.dragging = false
                         if wheelTranslation != nil {
                             wheelTranslation = nil
                             return
                         }
                         let delta = value.translation
-                        if top >= -4 && delta.height > max(24, abs(delta.width)) && initialSize == nil {
+                        if viewport.top >= -4 && delta.height > max(24, abs(delta.width)) && initialSize == nil {
                             earlier()
                             return
                         }
-                        let start = CGPoint(x: value.startLocation.x - 14, y: value.startLocation.y - top - 15)
+                        let start = CGPoint(x: value.startLocation.x - 14, y: value.startLocation.y - viewport.top - 15)
                         if wrap && frozen == nil && initialSize == nil && !typing && !composing &&
                             !regions.frames.contains(where: { $0.contains(start) }) {
                             swipe(value.translation)
                         }
                         if let link = historyLink, link.remoteScrolling || !link.replay.isEmpty {
-                            if bottom <= 2 && -delta.height > max(24, abs(delta.width)) &&
+                            if viewport.bottom <= 2 && -delta.height > max(24, abs(delta.width)) &&
                                 initialSize == nil && !historyBlocked && !composing {
                                 link.readNewer()
                             }
-                        } else if value.translation.height < -6 && bottom <= 2 { frozen = nil }
+                        } else if value.translation.height < -6 && viewport.bottom <= 2 && frozen != nil { frozen = nil }
                     })
                 .simultaneousGesture(MagnifyGesture()
                     .onChanged { value in

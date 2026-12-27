@@ -79,6 +79,10 @@ sed -i '' '/Text("松开返回")/a\
 sed -i '' '/edge.isHidden =/a\
         accessibilityValue = bounds.minX > 8 ? "panned" : "leading"
 ' TerminalPhone/TerminalLayout.swift
+# XCTest clips tall text views to the screen. Report the actual content origin.
+sed -i '' '/viewport.top = frame.minY/a\
+        if ProcessInfo.processInfo.arguments.contains("-ScrollReader") { regions.surface?.output.accessibilityIdentifier = "readerY_\\(Int(frame.minY))" }
+' TerminalPhone/TerminalReader.swift
 # Record accepted keys without a connection, only in the gesture fixture.
 sed -i '' '/^        keystrokes.append(value)/i\
         if ProcessInfo.processInfo.arguments.contains("-CursorKeys"), let key = value["key"] { delivery += String(key.prefix(1)); return }
@@ -218,6 +222,11 @@ extension Link {
             panes.append(Pane(session: "brass", state: "failed", id: "horn", name: "Horn"))
             panes.append(Pane(session: "mallets", state: "waiting", id: "bells", name: "Bells"))
             panes.append(Pane(session: "percussion", state: "waiting", id: "drums", name: "Drums"))
+            return
+        }
+        if ProcessInfo.processInfo.arguments.contains("-ScrollReader") {
+            screen = (0..<240).map { "Orchard catalogue · 第 \($0) 行 🌲" }.joined(separator: "\n")
+            cursor = screen?.utf16.count
             return
         }
         if ProcessInfo.processInfo.arguments.contains("-WideReader") {
