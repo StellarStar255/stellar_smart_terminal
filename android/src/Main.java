@@ -698,7 +698,6 @@ public final class Main extends Activity implements Link.Events {
     output.setLineSpacing(dp(3), 1);
     output.setPadding(dp(12), dp(12), dp(12), dp(14));
     output.setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE);
-    output.setOnClickListener(v -> focusInput());
     scroll.addView(output);
     viewport.addView(scroll);
     latest = button("↓ 最新输出", false, () -> scroll.scrollTo(0, output.getBottom()));
