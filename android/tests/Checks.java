@@ -38,6 +38,20 @@ public final class Checks extends Instrumentation {
       frame.put("screen", "› Ask Codex to do anything\n$ ");
       frame.put("cursor", frame.getString("screen").length());
       check(!Screen.chat(Screen.program(frame, "codex")), "old transcript");
+      JSONObject view = Link.json("screen", "Pine", "target", "pine", "session", "garden");
+      check(!Screen.history(view), "history requires permission");
+      view.put("scrollback", true);
+      check(Screen.history(view), "history enabled");
+      view.put("altScreen", "editor");
+      check(!Screen.history(view), "no history for alternate screen");
+      JSONObject next = new JSONObject(view.toString());
+      next.put("control", true);
+      check(Screen.sameOutput(view, next), "permission-only change");
+      next.put("cursor", 2);
+      check(!Screen.sameOutput(view, next), "cursor change");
+      next.remove("cursor");
+      next.put("colors", new org.json.JSONArray("[[0,1,1,0]]"));
+      check(!Screen.sameOutput(view, next), "color change");
       Activity host =
           startActivitySync(
               new Intent(getTargetContext(), Host.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));

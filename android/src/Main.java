@@ -40,6 +40,12 @@ public final class Main extends Activity implements Link.Events {
   private String pickerKey;
   private Photo selected;
   private boolean preparing;
+  private boolean savedLink;
+  private TextView switcher, reading, latest;
+  private LinearLayout sidebar;
+  private String paneSignature = "";
+  private boolean wide;
+  private ReaderDialog reader;
   private final java.util.concurrent.ExecutorService worker =
       java.util.concurrent.Executors.newSingleThreadExecutor();
   private JSONObject frame, pending;
@@ -83,8 +89,13 @@ public final class Main extends Activity implements Link.Events {
     round(v, primary ? GOLD : CARD);
     v.setTypeface(Typeface.DEFAULT_BOLD);
     v.setGravity(Gravity.CENTER);
-    v.setMinWidth(dp(42));
-    v.setMinHeight(dp(44));
+    v.setForeground(
+        new android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(primary ? 0x40000000 : 0x40ffffff),
+            null,
+            v.getBackground().getConstantState().newDrawable()));
+    v.setMinWidth(dp(48));
+    v.setMinHeight(dp(48));
     v.setPadding(dp(10), dp(6), dp(10), dp(6));
     v.setOnClickListener(view -> action.run());
     v.setFocusable(true);
@@ -165,6 +176,10 @@ public final class Main extends Activity implements Link.Events {
   }
 
   private void home(String message) {
+    if (reader != null) {
+      reader.dismiss();
+      reader = null;
+    }
     saveDraft();
     if (live != null) {
       live.resetInput();
@@ -184,62 +199,122 @@ public final class Main extends Activity implements Link.Events {
     preparing = false;
     root.removeAllViews();
     ScrollView page = new ScrollView(this);
-    LinearLayout body = box(true, BG, 24);
-    page.addView(body);
+    page.setFillViewport(true);
     root.addView(page, -1, -1);
-    TextView mark = label("›_", 28, GOLD);
-    mark.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-    mark.setGravity(Gravity.CENTER);
-    round(mark, CARD);
-    body.addView(mark, dp(66), dp(66));
-    TextView heading = label("Stellar Terminal", 29, TEXT);
+    LinearLayout center = box(true, BG, 0);
+    center.setGravity(Gravity.CENTER);
+    page.addView(center);
+    LinearLayout body = box(true, BG, 20);
+    center.addView(body);
+    LinearLayout brand = box(false, BG, 0);
+    ImageView icon = new ImageView(this);
+    icon.setImageDrawable(getApplicationInfo().loadIcon(getPackageManager()));
+    icon.setClipToOutline(true);
+    round(icon, CARD);
+    brand.addView(icon, dp(50), dp(50));
+    TextView heading = label("Stellar Terminal", 26, TEXT);
     heading.setTypeface(Typeface.DEFAULT_BOLD);
-    heading.setPadding(0, dp(20), 0, dp(6));
-    body.addView(heading);
-    status = label(message.isEmpty() ? "打开电脑端的手机共享，扫描一次性二维码。" : message, 16, MUTED);
-    status.setPadding(0, 0, 0, dp(22));
-    body.addView(status);
-    body.addView(button("扫描二维码", true, this::scan), -1, dp(54));
-    body.addView(button("粘贴配对信息", false, this::manual), -1, dp(48));
+    heading.setPadding(dp(14), 0, 0, 0);
+    brand.addView(heading);
+    body.addView(brand);
+    if (!message.isEmpty()) {
+      TextView warning = label(message, 15, GOLD);
+      warning.setPadding(0, dp(16), 0, 0);
+      body.addView(warning);
+    }
+
+    LinearLayout columns = box(true, BG, 0);
+    columns.setGravity(Gravity.TOP);
+    columns.setPadding(0, dp(24), 0, 0);
+    body.addView(columns);
+    LinearLayout saved = card("已配对的电脑");
+    LinearLayout pair = card("连接新电脑");
+    View gap = new View(this);
     String[] pins = vault.pins();
     if (pins.length > 0) {
-      TextView section = label("已配对的电脑", 15, GREEN);
-      section.setPadding(0, dp(28), 0, dp(10));
-      body.addView(section);
+      columns.addView(saved);
+      columns.addView(gap, dp(16), dp(16));
     }
+    columns.addView(pair);
+    page.addOnLayoutChangeListener(
+        (v, l, t, r, b, ol, ot, or, ob) -> {
+          int width = r - l;
+          boolean wide = width >= dp(700) && pins.length > 0;
+          int limit = Math.min(width, dp(wide ? 940 : 492));
+          if (body.getLayoutParams().width == limit) return;
+          body.setLayoutParams(new LinearLayout.LayoutParams(limit, -2));
+          columns.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+          for (View panel : new View[] {saved, pair})
+            panel.setLayoutParams(wide ? flex(false) : new LinearLayout.LayoutParams(-1, -2));
+        });
+    TextView help = label("在电脑端打开「手机共享」，生成一次性二维码。已在共享时，选择「配对另一部手机」。", 15, MUTED);
+    help.setLineSpacing(dp(4), 1);
+    help.setPadding(0, 0, 0, dp(18));
+    pair.addView(help);
+    TextView scan = button("扫描二维码", true, this::scan);
+    scan.setMinHeight(dp(52));
+    pair.addView(scan, -1, -2);
+    pair.addView(new View(this), -1, dp(8));
+    pair.addView(button("粘贴配对信息", false, this::manual), -1, -2);
     for (String pin : pins) {
-      LinearLayout row = box(false, BG, 2);
-      String name = "配对已失效";
+      LinearLayout row = box(false, CARD, 6);
+      round(row, CARD);
+      LinearLayout details = box(true, Color.TRANSPARENT, 6);
+      String name = "配对已失效", address = "请重新扫码";
       try {
         JSONObject item = new JSONObject(vault.read(pin));
-        name = item.getString("host") + " · " + item.getInt("port");
+        String host = item.getString("host");
+        name = item.optString("computer", host);
+        address = (name.equals(host) ? "端口 " : host + "  ·  ") + item.getInt("port");
       } catch (Exception ignored) {
       }
-      row.addView(
+      TextView device = label(name, 17, TEXT);
+      device.setTypeface(Typeface.DEFAULT_BOLD);
+      device.setSingleLine();
+      device.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+      details.addView(device);
+      details.addView(label(address, 13, MUTED));
+      Runnable reconnect =
+          () -> {
+            try {
+              connect(vault.read(pin), true);
+            } catch (Exception e) {
+              notice("请重新扫码");
+            }
+          };
+      details.setOnClickListener(v -> reconnect.run());
+      row.addView(details, flex(false));
+      TextView open = button("连接", false, reconnect);
+      open.setTextColor(GREEN);
+      row.addView(open);
+      String display = name;
+      TextView more =
           button(
-              name,
-              false,
-              () -> {
-                try {
-                  connect(vault.read(pin), true);
-                } catch (Exception e) {
-                  notice("请重新扫码");
-                }
-              }),
-          flex(false));
-      row.addView(
-          button(
-              "移除",
+              "⋮",
               false,
               () ->
                   confirm(
-                      "仅移除此手机上的配对记录？",
+                      "从本机移除「" + display + "」的配对记录？",
                       () -> {
                         vault.remove(pin);
                         home("");
-                      })));
-      body.addView(row);
+                      }));
+      more.setTextSize(22);
+      more.setContentDescription("移除配对 " + display);
+      row.addView(more);
+      saved.addView(row);
+      saved.addView(new View(this), -1, dp(8));
     }
+  }
+
+  private LinearLayout card(String heading) {
+    LinearLayout panel = box(true, PANEL, 20);
+    round(panel, PANEL);
+    TextView caption = label(heading, 19, TEXT);
+    caption.setTypeface(Typeface.DEFAULT_BOLD);
+    caption.setPadding(0, 0, 0, dp(16));
+    panel.addView(caption);
+    return panel;
   }
 
   private void scan() {
@@ -317,6 +392,7 @@ public final class Main extends Activity implements Link.Events {
     if (link != null) return;
     try {
       link = new Link(payload, resume, this);
+      savedLink = resume;
     } catch (Exception ex) {
       notice("无效的配对信息，请重新扫码");
       return;
@@ -338,6 +414,10 @@ public final class Main extends Activity implements Link.Events {
   public void received(Link source, JSONObject data) {
     if (source != link) return;
     if (data.has("code")) status.setText("核对码  " + data.optString("code") + "\n请在电脑上允许连接");
+    if (data.has("history")) {
+      if (reader != null) reader.receive(data);
+      return;
+    }
     if (data.has("credential")) {
       try {
         vault.save(
@@ -354,17 +434,35 @@ public final class Main extends Activity implements Link.Events {
                     "credential",
                     data.optString("credential"))
                 .toString());
+        savedLink = true;
       } catch (Exception ex) {
         notice("未能保存配对，请在电脑端重新配对");
       }
     }
     if (data.has("accepted")) acknowledge(data);
     if (!data.has("screen") || link == null) return;
-    if (frame == null) terminal();
+    if (frame == null) {
+      String computer = data.optString("computer").trim();
+      if (savedLink && !computer.isEmpty()) {
+        try {
+          JSONObject item = new JSONObject(vault.read(link.pin));
+          if (!computer.equals(item.optString("computer")))
+            vault.save(link.pin, item.put("computer", computer).toString());
+        } catch (Exception ignored) {
+          /* The original pairing still works. */
+        }
+      }
+      terminal();
+    }
+    JSONObject previous = frame;
     frame = data;
     String id = data.optString("target");
     String key = data.optString("session", id);
     boolean changed = !session.equals(key) || !target.equals(id);
+    if (reader != null && (changed || !reader.compatible(data))) {
+      reader.dismiss();
+      reader = null;
+    }
     String next = Screen.program(data, changed ? "shell" : program);
     if (changed || !program.equals(next)) {
       if (pending != null) {
@@ -406,26 +504,125 @@ public final class Main extends Activity implements Link.Events {
       else if ("waiting".equals(pane.optString("state"))) waiting++;
       else if ("1".equals(pane.optString("unread"))) unread++;
     }
-    title.setText(name + "  ▾");
+    title.setText(name);
+    updateSidebar(panes);
+    reading.setText(Screen.history(data) ? "历史" : "阅读");
     badge.setText(waiting > 0 ? "● " + waiting : unread > 0 ? "● " + unread : "");
     badge.setTextColor(waiting > 0 ? 0xffffd648 : GREEN);
     status.setText(
-        link.host + "  ·  " + (writable ? "可输入" : data.optBoolean("inputBusy") ? "输入被占用" : "只读"));
+        (!selecting.isEmpty()
+                ? "正在切换…"
+                : writable ? "可输入" : data.optBoolean("inputBusy") ? "输入被占用" : "只读")
+            + "  ·  "
+            + link.host);
     status.setTextColor(writable ? GREEN : MUTED);
-    boolean follow = changed || !scroll.canScrollVertically(1);
-    output.setText(Screen.render(data));
-    if (follow) scroll.post(() -> scroll.scrollTo(0, output.getBottom()));
+    if (changed || !Screen.sameOutput(previous, data)) {
+      boolean follow = changed || !scroll.canScrollVertically(1);
+      output.setText(Screen.render(data));
+      if (follow) scroll.post(() -> scroll.scrollTo(0, output.getBottom()));
+    }
     refresh();
   }
 
+  private void updateSidebar(JSONArray panes) {
+    if (!wide) return;
+    String signature = target + ":" + panes;
+    if (signature.equals(paneSignature)) return;
+    paneSignature = signature;
+    sidebar.removeAllViews();
+    TextView heading = label("共享终端", 16, MUTED);
+    heading.setPadding(dp(10), dp(10), 0, dp(16));
+    sidebar.addView(heading);
+    for (int i = 0; panes != null && i < panes.length(); i++) {
+      JSONObject pane = panes.optJSONObject(i);
+      if (pane == null) continue;
+      String id = pane.optString("id");
+      boolean current = id.equals(target);
+      boolean waiting = "waiting".equals(pane.optString("state"));
+      boolean unread = "1".equals(pane.optString("unread"));
+      LinearLayout row = box(true, Color.TRANSPARENT, 12);
+      round(row, current ? 0xff392c22 : Color.TRANSPARENT);
+      TextView name = label(pane.optString("name"), 16, current ? GOLD : TEXT);
+      name.setMaxLines(2);
+      name.setEllipsize(TextUtils.TruncateAt.END);
+      name.setTypeface(Typeface.DEFAULT_BOLD);
+      row.addView(name);
+      String project = pane.optString("project");
+      String activity = pane.optString("state");
+      String state =
+          waiting
+              ? "待操作"
+              : current
+                  ? "当前"
+                  : unread
+                      ? "新输出"
+                      : "idle".equals(activity) ? "空闲" : "output".equals(activity) ? "有输出" : "运行中";
+      TextView detail =
+          label(
+              state + (project.isEmpty() ? "" : "  ·  " + project),
+              13,
+              waiting ? 0xffffd648 : unread && !current ? GREEN : MUTED);
+      detail.setSingleLine();
+      detail.setEllipsize(TextUtils.TruncateAt.END);
+      detail.setPadding(0, dp(4), 0, 0);
+      row.addView(detail);
+      row.setSelected(current);
+      row.setFocusable(true);
+      row.setOnClickListener(v -> selectPane(id));
+      sidebar.addView(row);
+    }
+  }
+
+  private void selectPane(String id) {
+    if (target.equals(id) || id.isEmpty() || link == null) return;
+    if (pending != null || preparing || !selecting.isEmpty()) {
+      notice("请等待当前操作完成");
+      return;
+    }
+    live.resetInput();
+    selecting = id;
+    writable = false;
+    refresh();
+    status.setText("正在切换…");
+    timer.postDelayed(timeout, 10000);
+    if (!link.send(json("select", selecting))) home("无法切换");
+  }
+
+  private int fontSize() {
+    return prefs.getInt(
+        "size", getResources().getConfiguration().smallestScreenWidthDp >= 600 ? 16 : 13);
+  }
+
+  private void resizeText(int delta) {
+    int size = Math.max(10, Math.min(24, fontSize() + delta));
+    prefs.edit().putInt("size", size).apply();
+    boolean follow = !scroll.canScrollVertically(1);
+    output.setTextSize(size);
+    if (follow) scroll.post(() -> scroll.scrollTo(0, output.getBottom()));
+  }
+
+  private void readOutput() {
+    if (frame == null || reader != null || !selecting.isEmpty()) return;
+    reader = new ReaderDialog(this, link, frame, fontSize(), this::resizeText);
+    reader.setOnDismissListener(
+        d -> {
+          if (reader == d) reader = null;
+        });
+    reader.show();
+  }
+
   private void terminal() {
+    wide = false;
+    paneSignature = "";
     root.removeAllViews();
-    LinearLayout top = box(false, PANEL, 10), info = box(true, PANEL, 4);
+    LinearLayout top = box(false, PANEL, 6), info = box(true, PANEL, 4);
     title = label("", 18, TEXT);
     title.setTypeface(Typeface.DEFAULT_BOLD);
     title.setSingleLine();
     title.setEllipsize(TextUtils.TruncateAt.MIDDLE);
     status = label("", 13, MUTED);
+    status.setSingleLine();
+    status.setEllipsize(TextUtils.TruncateAt.END);
     info.addView(title);
     info.addView(status);
     info.setOnClickListener(v -> panes());
@@ -433,25 +630,56 @@ public final class Main extends Activity implements Link.Events {
     badge = label("", 14, GREEN);
     badge.setOnClickListener(v -> panes());
     top.addView(badge);
-    top.addView(button("切换", false, this::panes));
-    top.addView(button("断开", false, () -> home("")));
-    root.addView(top);
+    switcher = button("切换", false, this::panes);
+    top.addView(switcher);
+    reading = button("阅读", false, this::readOutput);
+    top.addView(reading);
+    top.addView(
+        button(
+            "断开",
+            false,
+            () -> {
+              if (pending != null || preparing) notice("请等待当前操作完成");
+              else home("");
+            }));
+    LinearLayout workspace = box(false, BG, 0);
+    root.addView(workspace, flex(true));
+    ScrollView list = new ScrollView(this);
+    sidebar = box(true, PANEL, 10);
+    list.setBackgroundColor(PANEL);
+    list.addView(sidebar);
+    list.setVisibility(View.GONE);
+    workspace.addView(list, dp(238), -1);
+    LinearLayout content = box(true, BG, 0);
+    workspace.addView(content, new LinearLayout.LayoutParams(0, -1, 1));
+    content.addView(top);
+    FrameLayout viewport = new FrameLayout(this);
+    content.addView(viewport, flex(true));
     scroll = new ScrollView(this);
-    output = label("", prefs.getInt("size", 13), TEXT);
+    output = label("", fontSize(), TEXT);
     output.setTypeface(Typeface.MONOSPACE);
     output.setLineSpacing(dp(3), 1);
     output.setPadding(dp(12), dp(12), dp(12), dp(14));
     output.setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE);
     output.setOnClickListener(v -> focusInput());
     scroll.addView(output);
-    root.addView(scroll, flex(true));
+    viewport.addView(scroll);
+    latest = button("↓ 最新输出", false, () -> scroll.scrollTo(0, output.getBottom()));
+    latest.setVisibility(View.GONE);
+    FrameLayout.LayoutParams place =
+        new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.END);
+    place.setMargins(0, 0, dp(12), dp(12));
+    viewport.addView(latest, place);
+    scroll.setOnScrollChangeListener(
+        (v, x, y, ox, oy) ->
+            latest.setVisibility(scroll.canScrollVertically(1) ? View.VISIBLE : View.GONE));
     scroll.addOnLayoutChangeListener(
         (v, l, t, r, b, ol, ot, or, ob) -> {
           if (b < ob && output.getHeight() <= scroll.getScrollY() + ob - ot + dp(12))
             scroll.post(() -> scroll.scrollTo(0, output.getBottom()));
         });
     controls = box(true, PANEL, 6);
-    root.addView(controls);
+    content.addView(controls);
     LinearLayout input = box(false, PANEL, 2);
     mode =
         button(
@@ -477,6 +705,7 @@ public final class Main extends Activity implements Link.Events {
     draft.setSaveEnabled(false);
     draft.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
     draft.setHint("写消息");
+    draft.setHorizontallyScrolling(false);
     live = new LiveInput(this, this::enqueue);
     for (EditText e : new EditText[] {draft, live}) {
       e.setTextSize(16);
@@ -495,7 +724,7 @@ public final class Main extends Activity implements Link.Events {
     HorizontalScrollView strip = new HorizontalScrollView(this);
     strip.setHorizontalScrollBarEnabled(false);
     shortcuts = box(false, PANEL, 0);
-    photo = button("＋", false, this::tools);
+    photo = button("更多", false, this::tools);
     shortcuts.addView(photo);
     photo.setContentDescription("更多输入方式");
     ownership = button("", false, this::ownership);
@@ -530,12 +759,24 @@ public final class Main extends Activity implements Link.Events {
               boolean compact;
 
               public void onGlobalLayout() {
-                if (top.getParent() != root) {
+                if (workspace.getParent() != root) {
                   root.getViewTreeObserver().removeOnGlobalLayoutListener(this);
                   return;
                 }
                 int height = root.getHeight() - root.getPaddingTop() - root.getPaddingBottom();
-                boolean tight = height < dp(300) && root.getWidth() > dp(510);
+                int width = root.getWidth() - root.getPaddingLeft() - root.getPaddingRight();
+                boolean tight = height < dp(300) && width > dp(510);
+                boolean showList = width >= dp(700) && (!tight || width >= dp(840));
+                int rail = width >= dp(900) ? dp(238) : dp(184);
+                if (showList && list.getLayoutParams().width != rail) {
+                  list.setLayoutParams(new LinearLayout.LayoutParams(rail, -1));
+                }
+                if (wide != showList) {
+                  wide = showList;
+                  list.setVisibility(wide ? View.VISIBLE : View.GONE);
+                  switcher.setVisibility(wide ? View.GONE : View.VISIBLE);
+                  if (frame != null) updateSidebar(frame.optJSONArray("panes"));
+                }
                 if (tight == compact) return;
                 compact = tight;
                 top.setVisibility(tight ? View.GONE : View.VISIBLE);
@@ -592,7 +833,7 @@ public final class Main extends Activity implements Link.Events {
         frame.optBoolean("inputBusy") && frame.optBoolean("control") && selecting.isEmpty();
     controls.setVisibility(writable || busy ? View.VISIBLE : View.GONE);
     controls.getChildAt(0).setVisibility(writable ? View.VISIBLE : View.GONE);
-    mode.setText(chat ? "对话" : "实时");
+    mode.setText(chat ? "对话 ▾" : "实时 ▾");
     draft.setVisibility(chat ? View.VISIBLE : View.GONE);
     live.setVisibility(chat ? View.GONE : View.VISIBLE);
     boolean locked = preparing || (pending != null && pending.has("image"));
@@ -604,7 +845,7 @@ public final class Main extends Activity implements Link.Events {
     send.setVisibility(chat ? View.VISIBLE : View.GONE);
     paste.setVisibility(chat ? View.VISIBLE : View.GONE);
     send.setText(submitting ? "发送中" : "发送");
-    photo.setText(locked ? "…" : selected != null ? "图" : "＋");
+    photo.setText(locked ? "…" : selected != null ? "图片" : "更多");
     photo.setVisibility(busy ? View.GONE : View.VISIBLE);
     ownership.setText("核对后接管输入");
     ownership.setVisibility(
@@ -643,14 +884,7 @@ public final class Main extends Activity implements Link.Events {
         .setItems(
             rows.toArray(new String[0]),
             (d, i) -> {
-              if (origin != link || target.equals(ids.get(i)) || pending != null) return;
-              live.resetInput();
-              selecting = ids.get(i);
-              writable = false;
-              refresh();
-              status.setText("正在切换…");
-              timer.postDelayed(timeout, 10000);
-              if (!link.send(json("select", selecting))) home("无法切换");
+              if (origin == link) selectPane(ids.get(i));
             })
         .show();
   }
@@ -700,14 +934,7 @@ public final class Main extends Activity implements Link.Events {
                       });
                   break;
                 default:
-                  int size =
-                      Math.max(
-                          10,
-                          Math.min(
-                              24,
-                              prefs.getInt("size", 13) + (rows.get(i).equals("增大字号") ? 1 : -1)));
-                  prefs.edit().putInt("size", size).apply();
-                  output.setTextSize(size);
+                  resizeText(rows.get(i).equals("增大字号") ? 1 : -1);
               }
             })
         .show();
@@ -777,7 +1004,7 @@ public final class Main extends Activity implements Link.Events {
     pending = null;
     if (sent.has("image")) {
       if (!reply.optBoolean("accepted")) selected = null;
-      else notice("图片已粘贴，点「图」查看预览");
+      else notice("图片已粘贴，点「图片」查看预览");
       refresh();
     }
     if (sent.optString("key").equals("return") && reply.optBoolean("accepted")) {

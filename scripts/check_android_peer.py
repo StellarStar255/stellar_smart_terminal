@@ -40,14 +40,20 @@ def main(folder):
         pane._cleaned_up = False
         pane.is_running = lambda: True
         pane.get_cwd = lambda: None
-        pane.screen = CompatibleHistoryScreen(42, 24, history=100)
+        pane.screen = CompatibleHistoryScreen(42, 24, history=300)
         pane._screen_lock = threading.Lock()
         pane._write_to_backend = lambda data, i=index: consume(i, data)
         panes.append(pane)
+    if (folder / "history").exists():
+        stream = pyte.Stream(panes[0].screen)
+        for n in range(260):
+            stream.feed(f"Orchard sample {n:03d} · 已完成\r\n")
+        stream.feed("\r\n" * 24)
     pyte.Stream(panes[0].screen).feed("\x1b[32m●\x1b[0m Orchard · Ready\r\n\r\n› Ask Codex to do anything")
     pyte.Stream(panes[1].screen).feed("Library\r\n$ ")
     panes[1]._last_interaction_sig = "review"
     dialog = mobile.Pairing(owner, panes[0])
+    dialog.computer_name = "Garden Studio"
     dialog.name = lambda key: ("Codex" if dialog.targets[key][1] is panes[0] else "Shell")
     dialog.targets[secrets.token_hex(12)] = (owner, panes[1], panes[1]._backend)
     def receive_image(socket, payload):
@@ -85,6 +91,7 @@ def main(folder):
             dialog.hide()
         if dialog.approved:
             dialog.control.setChecked((folder / "control").exists())
+            dialog.scrollback.setChecked((folder / "history").exists())
             dialog.refresh()
         if (folder / "stop").exists():
             app.quit()

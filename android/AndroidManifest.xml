@@ -6,13 +6,13 @@
     <application android:theme="@style/Terminal" android:label="Stellar Terminal"
         android:allowBackup="false" android:usesCleartextTraffic="false" android:icon="@drawable/stellar">
         <activity android:name=".Main" android:windowSoftInputMode="adjustResize"
-            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize"
             android:exported="true" android:launchMode="singleTop">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
-        <activity android:name=".Scanner" android:screenOrientation="portrait" android:exported="false"/>
+        <activity android:name=".Scanner" android:exported="false"/>
     </application>
 </manifest>

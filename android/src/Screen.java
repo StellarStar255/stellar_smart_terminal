@@ -33,6 +33,20 @@ final class Screen {
     return program.matches("codex|claude|gemini|opencode|agy");
   }
 
+  static boolean history(JSONObject frame) {
+    return frame.optBoolean("scrollback")
+        && frame.optString("altScreen").isEmpty()
+        && !frame.optString("session").isEmpty()
+        && !frame.optString("target").isEmpty();
+  }
+
+  static boolean sameOutput(JSONObject old, JSONObject next) {
+    return old != null
+        && old.optInt("cursor", -1) == next.optInt("cursor", -1)
+        && old.optString("screen").equals(next.optString("screen"))
+        && old.optString("colors").equals(next.optString("colors"));
+  }
+
   static CharSequence render(JSONObject frame) {
     String raw = frame.optString("screen");
     SpannableStringBuilder s = new SpannableStringBuilder(raw);
