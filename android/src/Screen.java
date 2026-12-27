@@ -47,7 +47,7 @@ final class Screen {
         && old.optString("colors").equals(next.optString("colors"));
   }
 
-  static CharSequence render(JSONObject frame) {
+  static Spannable render(JSONObject frame) {
     String raw = frame.optString("screen");
     SpannableStringBuilder s = new SpannableStringBuilder(raw);
     JSONArray colors = frame.optJSONArray("colors");

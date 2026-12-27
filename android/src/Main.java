@@ -532,12 +532,31 @@ public final class Main extends Activity implements Link.Events {
             + "  ·  "
             + link.host);
     status.setTextColor(writable ? GREEN : MUTED);
-    if (changed || !Screen.sameOutput(previous, data)) {
+    if (changed
+        || !Screen.sameOutput(previous, data)
+        || !previous.optString("altScreen").equals(data.optString("altScreen"))
+        || !previous.optString("inputProgram").equals(data.optString("inputProgram"))) {
       boolean follow = changed || !scroll.canScrollVertically(1);
-      output.setText(Screen.render(data));
+      Spannable text = Screen.render(data);
+      BottomHint.mark(text, program, this::backToBottom);
+      output.setText(text);
       if (follow) scroll.post(() -> scroll.scrollTo(0, output.getBottom()));
     }
     refresh();
+  }
+
+  private void backToBottom() {
+    if (!writable || link == null || !selecting.isEmpty()) {
+      notice("当前终端不可输入，无法返回底部");
+      return;
+    }
+    if (preparing || submitting || pending != null) {
+      notice("请等待当前操作完成");
+      return;
+    }
+    // Never queue Escape behind another command or send it on a local scroll.
+    scroll.scrollTo(0, output.getBottom());
+    enqueue("key", "escape");
   }
 
   private void updateSidebar(JSONArray panes) {
@@ -694,6 +713,7 @@ public final class Main extends Activity implements Link.Events {
     content.addView(viewport, flex(true));
     scroll = new ScrollView(this);
     output = label("", fontSize(), TEXT);
+    output.setOnTouchListener(new BottomHint());
     output.setTypeface(Typeface.MONOSPACE);
     output.setLineSpacing(dp(3), 1);
     output.setPadding(dp(12), dp(12), dp(12), dp(14));

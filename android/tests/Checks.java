@@ -5,11 +5,14 @@ import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
 import android.os.Bundle;
+import android.text.Layout;
+import android.text.SpannableString;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.inputmethod.*;
 import android.widget.LinearLayout;
+import android.widget.TextView;
 import java.util.*;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -31,6 +34,56 @@ public final class Checks extends Instrumentation {
     MotionEvent event = MotionEvent.obtain(now, now, action, 40, y, 0);
     list.dispatchTouchEvent(event);
     event.recycle();
+  }
+
+  private void checkBottom(Activity host) {
+    TextView view = new TextView(host);
+    view.setLayoutParams(new LinearLayout.LayoutParams(1200, 1200));
+    view.setOnTouchListener(new BottomHint());
+    view.setPadding(18, 14, 18, 14);
+    int[] clicks = {0};
+    String badge = "↓ Back to bottom · esc";
+    BottomHint.mark(new SpannableString(""), "codex", () -> clicks[0]++);
+    SpannableString text = new SpannableString("🌲 Pine  " + badge + "\n   " + badge + "\n› ");
+    BottomHint.mark(text, "codex", () -> clicks[0]++);
+    view.setText(text);
+    int width = View.MeasureSpec.makeMeasureSpec(1200, View.MeasureSpec.EXACTLY);
+    view.measure(width, width);
+    view.layout(0, 0, 1200, 1200);
+    Layout layout = view.getLayout();
+    int offset = text.toString().lastIndexOf("bottom");
+    int line = layout.getLineForOffset(offset);
+    float x = layout.getPrimaryHorizontal(offset) + view.getTotalPaddingLeft();
+    float y = layout.getLineBaseline(line) + view.getTotalPaddingTop();
+    long now = android.os.SystemClock.uptimeMillis();
+    class Finger {
+      void send(int action, float top) {
+        MotionEvent event = MotionEvent.obtain(now, now + 25, action, x, top, 0);
+        view.dispatchTouchEvent(event);
+        event.recycle();
+      }
+    }
+    Finger finger = new Finger();
+    finger.send(MotionEvent.ACTION_DOWN, y);
+    finger.send(MotionEvent.ACTION_UP, y);
+    check(clicks[0] == 1, "tap footer");
+    finger.send(MotionEvent.ACTION_DOWN, y);
+    finger.send(MotionEvent.ACTION_MOVE, y + 180);
+    finger.send(MotionEvent.ACTION_UP, y);
+    finger.send(MotionEvent.ACTION_DOWN, y);
+    finger.send(MotionEvent.ACTION_CANCEL, y);
+    finger.send(MotionEvent.ACTION_UP, y);
+    float prose = layout.getLineBaseline(0) + view.getTotalPaddingTop();
+    finger.send(MotionEvent.ACTION_DOWN, prose);
+    finger.send(MotionEvent.ACTION_UP, prose);
+    finger.send(MotionEvent.ACTION_DOWN, y);
+    SpannableString shell = new SpannableString(text.toString());
+    BottomHint.mark(shell, "shell", () -> clicks[0]++);
+    view.setText(shell);
+    finger.send(MotionEvent.ACTION_UP, y);
+    finger.send(MotionEvent.ACTION_DOWN, y);
+    finger.send(MotionEvent.ACTION_UP, y);
+    check(clicks[0] == 1, "drag, cancel, prose, replaced frame or plain shell sent Escape");
   }
 
   private void checkPanes(Activity host) {
@@ -137,6 +190,7 @@ public final class Checks extends Instrumentation {
       runOnMainSync(
           () -> {
             try {
+              checkBottom(host);
               checkPanes(host);
               LiveInput field = new LiveInput(host, (type, text) -> sent.add(type + " " + text));
               host.setContentView(field);
