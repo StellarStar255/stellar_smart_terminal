@@ -1214,6 +1214,16 @@ extension Link {
         await until { self.control && self.target == original }
         precondition(composerDestination == prior.key && !acceptsSelection(prior))
         precondition(!applyDictation(" after reconnect", session: &interruptedSpeech) && draft == "unfinished")
+        stage("heartbeat timing excludes UI queue delay")
+        await until { self.pingStarted == nil }
+        let received = ContinuousClock.now.advanced(by: .milliseconds(-1100))
+        let sent = received.advanced(by: .milliseconds(-42))
+        pingStarted = sent
+        receivedPong(at: sent.advanced(by: .milliseconds(-1)))
+        precondition(pingStarted == sent)
+        receivedPong(at: received)
+        precondition(latency == 42 && heartbeats.samples.last == 42 && !slowResponse)
+        precondition(heartbeatDeliveryMS >= 1100 && pingStarted == nil)
         stage("lost heartbeat and route change")
         let ws = socket!
         pingStarted = ContinuousClock.now.advanced(by: .seconds(-6))

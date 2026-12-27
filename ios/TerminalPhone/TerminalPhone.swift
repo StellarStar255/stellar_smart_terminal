@@ -1189,6 +1189,7 @@ struct Console: View {
             LabeledContent("线路", value: link.currentRouteLabel)
             if let ms = link.latency {
                 LabeledContent("手机与电脑往返", value: "\(ms) ms")
+                LabeledContent("手机收到回复后等待处理", value: "\(link.heartbeatDeliveryMS) ms")
             }
             if link.relayHops.count == 2 {
                 LabeledContent("手机 ↔ 中继", value: "\(link.relayHops[0]) ms")

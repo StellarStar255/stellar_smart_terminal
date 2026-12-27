@@ -1803,6 +1803,8 @@ final class Link: ObservableObject {
     }
 
     private weak var connectionPin: CertificatePin?
+    // Keep both the active and prewarmed WebSockets independent of UI layout.
+    private let transportQueue = DispatchQueue(label: "terminal.phone.transport", qos: .userInitiated)
     private var socket: NWConnection?
     private(set) var txBytes = 0
     private(set) var rxBytes = 0
@@ -1825,13 +1827,20 @@ final class Link: ObservableObject {
         send(["ping": true], on: ws)
     }
 
-    private func receivedPong() {
-        guard let pingStarted else { return }
-        let elapsed = pingStarted.duration(to: .now).components
+    private(set) var heartbeatDeliveryMS = 0
+
+    private func receivedPong(at arrival: ContinuousClock.Instant) {
+        // A queued reply can predate the probe sent after a path change.
+        guard let pingStarted, arrival >= pingStarted else { return }
+        let delay = arrival.duration(to: .now).components
+        heartbeatDeliveryMS = Int(delay.seconds * 1000 + delay.attoseconds / 1_000_000_000_000_000)
+        let elapsed = pingStarted.duration(to: arrival).components
         let ms = Int(elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000)
         self.pingStarted = nil
         latency = max(1, ms)
-        if slowResponse != (ms >= 350) { trace("心跳 · \(ms) ms") }
+        if slowResponse != (ms >= 350) || ms >= 1000 || heartbeatDeliveryMS >= 350 {
+            trace("心跳往返 \(ms) ms · 手机处理等待 \(heartbeatDeliveryMS) ms")
+        }
         slowResponse = ms >= 350
         heartbeats.add(max(1, ms))
         if slowResponse || heartbeats.degraded { scheduleRouteTest() }
@@ -2374,7 +2383,7 @@ final class Link: ObservableObject {
                 }
             }
         }
-        ws.start(queue: .main)
+        ws.start(queue: transportQueue)
     }
 
     var canChangeRoute: Bool {
@@ -3077,7 +3086,7 @@ final class Link: ObservableObject {
             }
         }
         observeRoute(ws)
-        if warmed == nil { ws.start(queue: .main) }
+        if warmed == nil { ws.start(queue: transportQueue) }
         else { ws.stateUpdateHandler?(.ready) }
         heartbeat = Task {
             while !Task.isCancelled && socket === ws {
@@ -3130,9 +3139,15 @@ final class Link: ObservableObject {
     }
 
     private func receive(on ws: NWConnection) {
-        ws.receiveMessage { [weak self, weak ws] data, context, _, error in
+        ws.receiveMessage { @Sendable [weak self, weak ws] data, context, _, error in
+            let arrival = ContinuousClock.now
             let opcode = (context?.protocolMetadata(definition: NWProtocolWebSocket.definition)
                           as? NWProtocolWebSocket.Metadata)?.opcode
+            // Decode one message at a time on the socket queue. Apply all state
+            // on MainActor in order, retaining receive backpressure.
+            let decoded = opcode == .text && error == nil ? data.flatMap {
+                try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
+            } : nil
             Task { @MainActor in
                 guard let self, let ws, self.socket === ws else { return }
                 self.rxBytes += data?.count ?? 0
@@ -3145,8 +3160,7 @@ final class Link: ObservableObject {
                     self.receive(on: ws)
                     return
                 }
-                guard opcode == .text, let data,
-                      let reply = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                guard let reply = decoded else {
                     self.disconnect("无法识别电脑返回的消息")
                     return
                 }
@@ -3161,7 +3175,7 @@ final class Link: ObservableObject {
                     self.receive(on: ws)
                     return
                 }
-                if reply["pong"] as? Bool == true { self.receivedPong() }
+                if reply["pong"] as? Bool == true { self.receivedPong(at: arrival) }
                 if let reason = reply["shareEnded"] as? String {
                     self.endShare(reason)
                     return
