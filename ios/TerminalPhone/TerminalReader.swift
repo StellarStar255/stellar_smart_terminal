@@ -31,14 +31,19 @@ struct TerminalReader: View {
         var bottom: CGFloat = 0
         var horizontal: CGFloat = 0
         var dragging = false
+        var wheelTranslation: CGFloat?
+        var lastWheelUp = false
+        var pending: (revision: UUID?, extent: CGFloat, horizontal: CGFloat)?
+    }
+
+    private struct LayoutSample: Equatable {
+        let frame: CGRect
+        let revision: UUID?
     }
     @State private var viewport = Viewport()
     @State private var atTop = true
-    @State private var previousExtent: CGFloat?
     @State private var historyHint = false
     @State private var initialSize: Double?
-    @State private var wheelTranslation: CGFloat?
-    @State private var lastWheelUp = false
     @State private var followOutput = false
 
     private func moved(_ frame: CGRect, width: CGFloat, height: CGFloat) {
@@ -85,7 +90,9 @@ struct TerminalReader: View {
         guard link.canReadHistory else { return }
         typing = false
         guard !link.loadingHistory || link.remoteScrolling else { return }
-        previousExtent = max(0, viewport.bottom - viewport.top)
+        if !link.canScrollApplication && !link.loadingHistory {
+            viewport.pending = (page?.revision, max(0, viewport.bottom - viewport.top), viewport.horizontal)
+        }
         link.readEarlier()
     }
 
@@ -114,6 +121,7 @@ struct TerminalReader: View {
     var body: some View {
         GeometryReader { area in
             ScrollViewReader { reader in
+                let revision = page?.revision
                 ScrollView(wrap ? .vertical : [.horizontal, .vertical]) {
                     TerminalSurface(screen: historyLink?.remoteScrolling == true ? screen : (replayText ?? page?.text ?? frozen ?? screen),
                                     colors: historyLink?.remoteScrolling == true ? (historyLink?.colors ?? []) : (replayText == nil && page == nil ? colors : []), cursor: frozen == nil ? cursor : nil,
@@ -140,10 +148,24 @@ struct TerminalReader: View {
                         .padding(.horizontal, 14).padding(.vertical, 15)
                         .padding(.top, page == nil ? 0 : 44)
                         .frame(minWidth: area.size.width, minHeight: area.size.height, alignment: .topLeading)
-                        .onGeometryChange(for: CGRect.self) { content in
-                            content.frame(in: .scrollView)
-                        } action: { frame in
-                            moved(frame, width: area.size.width, height: area.size.height)
+                        .onGeometryChange(for: LayoutSample.self) { content in
+                            LayoutSample(frame: content.frame(in: .scrollView), revision: revision)
+                        } action: { sample in
+                            moved(sample.frame, width: area.size.width, height: area.size.height)
+                            // Keep the scroll view alive across prepends. Anchor once the
+                            // new page has a measured height, without a fixed delay.
+                            guard let revision = sample.revision, let pending = viewport.pending,
+                                  revision != pending.revision else { return }
+                            viewport.pending = nil
+                            let extent = sample.frame.height - area.size.height
+                            guard extent > 0, !viewport.dragging else { return }
+                            let reveal = min(area.size.height / 3, size * 6)
+                            let y = max(0, 1 - (pending.extent + reveal) / extent)
+                            let anchor = UnitPoint(x: wrap ? 0 : pending.horizontal, y: y)
+                            DispatchQueue.main.async {
+                                guard !viewport.dragging, page?.revision == revision else { return }
+                                reader.scrollTo("screen", anchor: anchor)
+                            }
                         }
                         .contentShape(Rectangle())
                         .simultaneousGesture(TapGesture(count: 2).exclusively(before: SpatialTapGesture(coordinateSpace: .global)).onEnded { result in
@@ -173,7 +195,6 @@ struct TerminalReader: View {
                         })
                         .id("screen")
                 }
-                .id(page?.revision)
                 .scrollBounceBehavior(historyLink?.canScrollApplication == true ? .basedOnSize : .always, axes: .vertical)
                 .overlay(alignment: .top) { historyStatus }
                 .task(id: historyHint) {
@@ -190,20 +211,6 @@ struct TerminalReader: View {
                         reader.scrollTo("screen", anchor: restoredAnchor)
                     }
                 }
-                // Wait for the new content frame and the pull gesture's bounce
-                // to settle. Scrolling from the preference callback itself is
-                // overwritten by the scroll view's layout pass on iOS.
-                .task(id: page?.revision) {
-                    guard page != nil, let previousExtent else { return }
-                    do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
-                    guard !viewport.dragging, self.previousExtent != nil else { return }
-                    self.previousExtent = nil
-                    let extent = viewport.bottom - viewport.top
-                    guard extent > 0 else { return }
-                    let reveal = min(area.size.height / 3, size * 6)
-                    let y = max(0, 1 - (previousExtent + reveal) / extent)
-                    reader.scrollTo("screen", anchor: UnitPoint(x: wrap ? 0 : viewport.horizontal, y: y))
-                }
                 .simultaneousGesture(DragGesture(minimumDistance: 4)
                     .onChanged { value in
                         viewport.dragging = true
@@ -213,26 +220,26 @@ struct TerminalReader: View {
                            link.replay.isEmpty, !historyBlocked, !composing, initialSize == nil,
                            abs(value.translation.height) > abs(value.translation.width) {
                             let dy = value.translation.height
-                            let distance = dy - (wheelTranslation ?? 0)
-                            let reversing = wheelTranslation != nil && (distance > 0) != lastWheelUp
-                            let threshold = wheelTranslation == nil || reversing ? 30.0 : 72.0
+                            let distance = dy - (viewport.wheelTranslation ?? 0)
+                            let reversing = viewport.wheelTranslation != nil && (distance > 0) != viewport.lastWheelUp
+                            let threshold = viewport.wheelTranslation == nil || reversing ? 30.0 : 72.0
                             if distance >= threshold && viewport.top >= -4 {
-                                wheelTranslation = dy
-                                lastWheelUp = true
+                                viewport.wheelTranslation = dy
+                                viewport.lastWheelUp = true
                                 earlier()
                             } else if distance <= -threshold && viewport.bottom <= 2 && link.remoteScrolling {
-                                wheelTranslation = dy
-                                lastWheelUp = false
+                                viewport.wheelTranslation = dy
+                                viewport.lastWheelUp = false
                                 link.readNewer()
                             }
                         }
-                        if page != nil { previousExtent = nil }
+                        if viewport.pending != nil { viewport.pending = nil }
                         if value.translation.height > 6 && viewport.bottom - viewport.top > 1 && viewport.bottom > 1 && frozen == nil { frozen = screen }
                     }
                     .onEnded { value in
                         viewport.dragging = false
-                        if wheelTranslation != nil {
-                            wheelTranslation = nil
+                        if viewport.wheelTranslation != nil {
+                            viewport.wheelTranslation = nil
                             return
                         }
                         let delta = value.translation
@@ -271,7 +278,7 @@ struct TerminalReader: View {
                 .onChange(of: frozen == nil) { _, live in
                     if live {
                         historyHint = false
-                        previousExtent = nil
+                        viewport.pending = nil
                         follow(reader)
                     }
                 }

@@ -486,7 +486,6 @@ struct TerminalSurface: UIViewRepresentable {
         init() {
             super.init(frame: .zero)
             isOpaque = false
-            contentMode = .redraw
             output.isEditable = false
             output.isScrollEnabled = false
             output.backgroundColor = .clear
@@ -546,14 +545,17 @@ struct TerminalSurface: UIViewRepresentable {
                 arrange(plan, text: styled, style: style, font: font)
                 output.original = text
                 output.attributedText = styled
-                setNeedsDisplay()
+                panelSize = nil
+                setNeedsLayout()
                 // Screen echoes (including pasted images) must not restyle the
                 // native editor while UIKit is revising its first phrase.
                 if input.font != font { input.font = font }
                 invalidateIntrinsicContentSize()
             }
-            if !holdCaret && cursor == nil { offset = nil }
-            setNeedsLayout()
+            if !holdCaret && cursor == nil && offset != nil {
+                offset = nil
+                setNeedsLayout()
+            }
         }
 
         // Keep one paragraph per original row under each scrollable block.
@@ -620,7 +622,36 @@ struct TerminalSurface: UIViewRepresentable {
 
         // Use TextKit's actual line fragments, including soft wraps and empty
         // lines. Column reflow can insert extra newlines within one source row.
-        override func draw(_ rect: CGRect) {
+        // A draw(_:) override allocates a retina bitmap for the entire scrollback,
+        // even for plain text. Only keep solid layers for actual colored bands.
+        private var panelSize: CGSize?
+        private var bands: [CALayer] = []
+
+        private func layoutPanels() {
+            guard panelSize != bounds.size else { return }
+            panelSize = bounds.size
+            var count = 0
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            defer {
+                while bands.count > count { bands.removeLast().removeFromSuperlayer() }
+                CATransaction.commit()
+            }
+            func paint(_ color: UIColor, from top: CGFloat, to bottom: CGFloat) {
+                if count > 0, bands[count - 1].backgroundColor == color.cgColor,
+                   abs(bands[count - 1].frame.maxY - top) < 0.01 {
+                    bands[count - 1].frame.size.height = bottom - bands[count - 1].frame.minY
+                    return
+                }
+                if count == bands.count {
+                    let band = CALayer()
+                    layer.insertSublayer(band, below: output.layer)
+                    bands.append(band)
+                }
+                bands[count].backgroundColor = color.cgColor
+                bands[count].frame = CGRect(x: 0, y: top, width: bounds.width, height: bottom - top)
+                count += 1
+            }
             guard !rowColors.isEmpty else { return }
             let layout = output.layoutManager
             layout.ensureLayout(for: output.textContainer)
@@ -633,8 +664,7 @@ struct TerminalSurface: UIViewRepresentable {
                 let last = layout.glyphIndexForCharacter(at: end - 1)
                 let top = layout.lineFragmentRect(forGlyphAt: first, effectiveRange: nil).minY
                 let bottom = layout.lineFragmentRect(forGlyphAt: last, effectiveRange: nil).maxY
-                color.setFill()
-                UIRectFill(CGRect(x: 0, y: top, width: bounds.width, height: bottom - top))
+                paint(color, from: top, to: bottom)
             }
             for (index, unit) in output.text.utf16.enumerated() where unit == 10 {
                 defer { line += 1 }
@@ -647,8 +677,7 @@ struct TerminalSurface: UIViewRepresentable {
             if start == output.textStorage.length, let color = rowColors[row] {
                 let extra = layout.extraLineFragmentRect
                 let box = extra.height > 0 ? extra : output.caretRect(for: output.endOfDocument)
-                color.setFill()
-                UIRectFill(CGRect(x: 0, y: box.minY, width: bounds.width, height: box.height))
+                paint(color, from: box.minY, to: box.maxY)
             } else {
                 fill(until: output.textStorage.length)
             }
@@ -657,6 +686,7 @@ struct TerminalSurface: UIViewRepresentable {
         override func layoutSubviews() {
             super.layoutSubviews()
             output.frame = bounds
+            layoutPanels()
             layoutPreviews()
             regions.frames = blocks.map { span, view in
                 let layout = output.layoutManager
