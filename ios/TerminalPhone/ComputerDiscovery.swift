@@ -229,6 +229,18 @@ final class ComputerDiscovery {
             Task { @MainActor in
                 guard let self, !self.finished, let ws, self.probes[key] === ws else { return }
                 guard self.online[record.pin] == nil else { self.release(key, ws); return }
+                // A relay may win a TLS handshake by a few milliseconds while
+                // adding a slower forwarding hop to every interactive request.
+                if self.report == nil, let desktop = self.records.first(where: { $0.pin == record.pin }),
+                   desktop.preferredRoute == nil, desktop.routes.dropFirst().contains(record.host),
+                   self.probes[record.pin + desktop.host] != nil {
+                    try? await Task.sleep(for: .milliseconds(200))
+                    guard !self.finished, self.probes[key] === ws else { return }
+                    guard self.online[record.pin] == nil, case .ready = ws.state else {
+                        self.release(key, ws)
+                        return
+                    }
+                }
                 self.online[record.pin] = record
                 if self.report != nil { self.query(record, on: ws) }
                 else { self.release(key, ws) }

@@ -47,7 +47,12 @@ extension Link {
         await wait { self.control && self.saved?.routes.count == 3 }
         precondition(saved?.host == home)
         draft = "An unsent note"
+        stage("prefer healthy desktop despite faster relay handshake")
+        await wait { self.latency != nil && self.routeTimes.count == 3 && !self.testingRoutes }
+        precondition(currentRoute == home && candidateSocket == nil)
         stage("automatic selection")
+        for _ in 0..<4 { heartbeats.add(450) }
+        testRoutes(automatic: true)
         await wait { self.control && self.currentRoute == first }
         precondition(saved?.host == home && draft == "An unsent note")
         precondition(currentRouteLabel == "Stellar Relay")
@@ -55,6 +60,17 @@ extension Link {
         precondition(relayHops == [12, 15])
         rememberEndpoint(["desktopHost": home, "relayHosts": [first, second], "relayHops": [1, -1]])
         precondition(relayHops.isEmpty)
+        stage("desktop wins a close reconnect race")
+        var nearby = saved!
+        nearby.host = second
+        nearby.relayHosts = [first]
+        var winner: String?
+        let race = ComputerDiscovery([nearby]) { found, done in
+            if done { winner = found[nearby.pin]?.host }
+        }
+        race.begin()
+        await wait { winner != nil }
+        precondition(winner == second)
         stage("low power and low data acknowledgements")
         TrialRoutes.lowPower = true
         try? await Task.sleep(for: .milliseconds(650))
@@ -186,6 +202,17 @@ extension Link {
         await wait { self.control && self.currentRoute == home }
         precondition(draft == "An unsent note" && saved?.host == home)
         TrialRoutes.offline = []
+        lastSwitch = nil
+        for _ in 0..<4 { heartbeats.add(450) }
+        testRoutes(automatic: true)
+        await wait { self.control && self.currentRoute == first && self.latency != nil }
+        stage("slow relay returns to verified desktop before ordinary cooldown")
+        lastSwitch = .now.advanced(by: .seconds(-12))
+        heartbeats.add(1700)
+        precondition(slowRelay)
+        testRoutes(automatic: true)
+        await wait { self.control && self.currentRoute == home }
+        precondition(saved?.preferredRoute == nil && draft == "An unsent note")
         for index in 0..<ROUTE_CYCLES {
             stage("switch \(index)")
             let destination = index.isMultiple(of: 2) ? first : second

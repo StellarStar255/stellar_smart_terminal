@@ -248,6 +248,10 @@ struct RouteWindow {
         let typicalMS = typical.isEmpty ? latest : typical[typical.count / 2]
         return (latest * 3 + typicalMS) / 4 + min(120, jitter / 4) + recent.filter { $0 < 0 }.count * 100
     }
+    var needsRelayRecovery: Bool {
+        guard let latest = samples.last else { return false }
+        return latest >= 1000 || (samples.count >= 2 && samples.suffix(2).allSatisfy { $0 < 0 || $0 >= 350 })
+    }
     static func worthSwitching(from old: Int, to new: Int) -> Bool {
         old > 0 && new > 0 && old - new >= 55 && new * 100 <= old * 70
     }
@@ -1820,7 +1824,7 @@ final class Link: ObservableObject {
             if !slowResponse { trace("心跳未响应 · 重新探测") }
             latency = nil
             heartbeats.add(-1)
-            if heartbeats.degraded { scheduleRouteTest() }
+            if heartbeats.degraded || heartbeats.needsRelayRecovery { scheduleRouteTest() }
             slowResponse = true
         }
         pingStarted = .now
@@ -2428,15 +2432,22 @@ final class Link: ObservableObject {
         testingRoutes = false
     }
 
+    private var slowRelay: Bool {
+        guard let currentRoute, let saved, saved.preferredRoute == nil else { return false }
+        return saved.routes.dropFirst().contains(currentRoute) && heartbeats.needsRelayRecovery
+    }
+
     private func scheduleRouteTest(pathChange: Bool = false) {
         guard suspension == nil else { retestOnReturn = true; return }
-        let cooldown = pathChange ? 8 : (economyRouting ? 120 : 25)
+        let urgent = slowRelay
+        let cooldown = pathChange || urgent ? 8 : (economyRouting ? 120 : 25)
         guard let record = saved, record.pin == activePin, record.routes.count > 1,
               record.preferredRoute == nil, !testingRoutes, candidateSocket == nil else { return }
-        if pathChange { scheduledTest?.cancel() }
+        if pathChange || urgent { scheduledTest?.cancel() }
         else if scheduledTest != nil { return }
         let scope = routeScope
-        let wait = max(Duration.seconds(2), lastRouteTest.map {
+        let settle = urgent ? lastSwitch.map { Duration.seconds(8) - $0.duration(to: .now) } ?? .zero : .zero
+        let wait = max(Duration.seconds(2), settle, lastRouteTest.map {
             Duration.seconds(cooldown) - $0.duration(to: .now)
         } ?? .zero)
         scheduledTest = Task { [weak self] in
@@ -2494,6 +2505,18 @@ final class Link: ObservableObject {
                 UserDefaults.standard.set(Self.routeHash(best.key), forKey: "bestRoute." + scope)
                 guard automatic else { return }
                 guard self.canChangeRoute else { self.scheduleRouteTest(); return }
+                // A fresh relay handshake can be quick even when the current
+                // tunnel stalls. Preflight the desktop before retiring the relay.
+                if self.connected, self.slowRelay, let direct = self.routeTimes[saved.host],
+                   (1...600).contains(direct), self.lastSwitch.map({ $0.duration(to: .now) >= .seconds(8) }) ?? true {
+                    self.stageRoute(saved, reason: "中继响应慢，切回电脑原地址", manual: false)
+                    return
+                }
+                if self.currentRoute == saved.host, !self.heartbeats.degraded,
+                   let latest = self.heartbeats.samples.last, (1..<350).contains(latest) {
+                    self.routeReason = "电脑原地址响应正常，保留当前连接"
+                    return
+                }
                 if let active = self.currentRoute, ranking[active] == nil {
                     self.routeReason = "当前线路本轮测速未成功，保留可用连接"
                 } else {
