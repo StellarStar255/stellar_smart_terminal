@@ -32,7 +32,7 @@ public final class Main extends Activity implements Link.Events {
   private SharedPreferences prefs;
   private LinearLayout root, controls, shortcuts;
   private TextView title, status, output, mode, send, paste, ownership, badge;
-  private ScrollView scroll;
+  private TerminalScroll scroll;
   private EditText draft;
   private LiveInput live;
   private TextView photo;
@@ -198,6 +198,7 @@ public final class Main extends Activity implements Link.Events {
     timer.removeCallbacks(timeout);
     if (pending != null) message = "发送结果未知，请检查电脑后再试";
     link = null;
+    if (scroll != null) scroll.bind(null, false);
     frame = pending = null;
     draft = null;
     queue.clear();
@@ -431,6 +432,7 @@ public final class Main extends Activity implements Link.Events {
     if (source != link) return;
     if (data.has("code")) status.setText("核对码  " + data.optString("code") + "\n请在电脑上允许连接");
     if (data.has("history")) {
+      if (scroll != null && scroll.receive(data)) return;
       if (reader != null) reader.receive(data);
       return;
     }
@@ -711,7 +713,17 @@ public final class Main extends Activity implements Link.Events {
     content.addView(top);
     FrameLayout viewport = new FrameLayout(this);
     content.addView(viewport, flex(true));
-    scroll = new ScrollView(this);
+    scroll =
+        new TerminalScroll(
+            this,
+            data ->
+                link != null
+                    && writable
+                    && pending == null
+                    && !preparing
+                    && !submitting
+                    && link.send(data),
+            () -> notice("电脑未确认滚动，请重试"));
     output = label("", fontSize(), TEXT);
     output.setOnTouchListener(new BottomHint());
     output.setTypeface(Typeface.MONOSPACE);
@@ -886,6 +898,7 @@ public final class Main extends Activity implements Link.Events {
   }
 
   private void refresh() {
+    scroll.bind(frame, writable && !preparing && !submitting);
     boolean busy =
         frame.optBoolean("inputBusy") && frame.optBoolean("control") && selecting.isEmpty();
     controls.setVisibility(writable || busy ? View.VISIBLE : View.GONE);
@@ -1019,6 +1032,7 @@ public final class Main extends Activity implements Link.Events {
     } catch (JSONException e) {
       throw new IllegalStateException(e);
     }
+    scroll.cancelGesture();
     pending = data;
     timer.postDelayed(timeout, 15000);
     if (!link.send(data)) home("连接中断");

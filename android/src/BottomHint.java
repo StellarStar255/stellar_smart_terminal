@@ -9,7 +9,9 @@ import java.util.regex.*;
 /** The Codex footer is part of the remote screen, independent of local scrolling. */
 final class BottomHint implements View.OnTouchListener {
   private static final Pattern BADGE =
-      Pattern.compile("(?im)^[ \\t]*(↓[ \\t]+Back to bottom[ \\t]+[·-][ \\t]+esc)[ \\t]*$");
+      Pattern.compile(
+          "(?im)^[ \\t]*(?:New activity[ \\t]+·[ \\t]+)?"
+              + "(↓[ \\t]+Back to bottom[ \\t]+[·-][ \\t]+esc)[ \\t]*$");
 
   static void mark(Spannable text, String program, Runnable action) {
     if (!"codex".equals(program) || text.length() == 0) return;

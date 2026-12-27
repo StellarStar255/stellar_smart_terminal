@@ -20,7 +20,10 @@ import org.json.JSONObject;
 public final class Checks extends Instrumentation {
   public static final class Host extends Activity {}
 
+  private boolean gesturesOnly;
+
   public void onCreate(Bundle args) {
+    gesturesOnly = args != null && "true".equals(args.getString("gesturesOnly"));
     super.onCreate(args);
     start();
   }
@@ -36,7 +39,106 @@ public final class Checks extends Instrumentation {
     event.recycle();
   }
 
-  private void checkBottom(Activity host) {
+  private void checkScroll(android.content.Context host) {
+    List<JSONObject> requests = new ArrayList<>();
+    int[] failures = {0};
+    TerminalScroll page = new TerminalScroll(host, requests::add, () -> failures[0]++);
+    float dp = host.getResources().getDisplayMetrics().density;
+    int size = (int) (300 * dp);
+    View content = new View(host);
+    content.setMinimumHeight(size);
+    page.addView(content, size, size);
+    int exact = View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY);
+    page.measure(exact, exact);
+    page.layout(0, 0, size, size);
+    JSONObject frame =
+        Link.json(
+            "target",
+            "pine",
+            "session",
+            "orchard",
+            "altScreen",
+            "trees",
+            "wheelEnabled",
+            true,
+            "scrollback",
+            true);
+    long now = android.os.SystemClock.uptimeMillis();
+    class Finger {
+      void send(int action, int y) {
+        MotionEvent event = MotionEvent.obtain(now, now + 16, action, 30, y * dp, 0);
+        page.dispatchTouchEvent(event);
+        event.recycle();
+      }
+
+      void start() {
+        send(MotionEvent.ACTION_DOWN, 120);
+      }
+
+      void move(int y) {
+        send(MotionEvent.ACTION_MOVE, y);
+      }
+
+      void end() {
+        send(MotionEvent.ACTION_CANCEL, 0);
+      }
+
+      boolean reply(int i, boolean ok) {
+        return page.receive(
+            Link.json("history", requests.get(i).optString("history"), "scrolled", ok));
+      }
+    }
+    Finger f = new Finger();
+    page.bind(frame, false);
+    f.start();
+    f.move(200);
+    f.end();
+    page.bind(frame, true);
+    f.start();
+    f.move(130);
+    check(requests.isEmpty(), "read only or tap");
+    f.move(165);
+    f.move(240);
+    check(
+        requests.size() == 1
+            && "up".equals(requests.get(0).optString("wheel"))
+            && "trees".equals(requests.get(0).optString("altScreen")),
+        "first bounded wheel");
+    f.move(160);
+    check(
+        f.reply(0, true)
+            && requests.size() == 2
+            && "down".equals(requests.get(1).optString("wheel")),
+        "reverse while pending");
+    f.move(70);
+    f.end();
+    check(f.reply(1, true) && requests.size() == 2, "no backlog");
+    f.start();
+    f.move(50);
+    page.bind(null, false);
+    page.bind(frame, true);
+    f.move(200);
+    f.end();
+    check(requests.size() == 3 && !f.reply(2, true), "old gesture and acknowledgement");
+    content.setMinimumHeight(size * 3);
+    content.requestLayout();
+    page.measure(exact, exact);
+    page.layout(0, 0, size, size);
+    page.scrollTo(0, size);
+    check(page.canScrollVertically(-1) && page.canScrollVertically(1), "middle of long screen");
+    f.start();
+    f.move(165);
+    f.move(200);
+    f.end();
+    check(requests.size() == 3 && page.getScrollY() < size, "native pan first");
+    page.scrollTo(0, 0);
+    f.start();
+    f.move(200);
+    check(requests.size() == 4 && f.reply(3, false) && failures[0] == 1, "edge and rejection");
+    f.end();
+  }
+
+  private void checkBottom(android.content.Context host) {
     TextView view = new TextView(host);
     view.setLayoutParams(new LinearLayout.LayoutParams(1200, 1200));
     view.setOnTouchListener(new BottomHint());
@@ -44,7 +146,8 @@ public final class Checks extends Instrumentation {
     int[] clicks = {0};
     String badge = "↓ Back to bottom · esc";
     BottomHint.mark(new SpannableString(""), "codex", () -> clicks[0]++);
-    SpannableString text = new SpannableString("🌲 Pine  " + badge + "\n   " + badge + "\n› ");
+    SpannableString text =
+        new SpannableString("🌲 Pine  " + badge + "\n   New activity · " + badge + "\n› ");
     BottomHint.mark(text, "codex", () -> clicks[0]++);
     view.setText(text);
     int width = View.MeasureSpec.makeMeasureSpec(1200, View.MeasureSpec.EXACTLY);
@@ -182,15 +285,32 @@ public final class Checks extends Instrumentation {
           Rotation.request(1, landscape) == ActivityInfo.SCREEN_ORIENTATION_LOCKED
               && Rotation.request(2, portrait) == ActivityInfo.SCREEN_ORIENTATION_LOCKED,
           "keep current rotation");
-      Activity host =
-          startActivitySync(
-              new Intent(getTargetContext(), Host.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-      List<String> sent = new ArrayList<>();
       Throwable[] error = {null};
       runOnMainSync(
           () -> {
             try {
-              checkBottom(host);
+              android.content.Context context =
+                  new android.view.ContextThemeWrapper(
+                      getTargetContext(), android.R.style.Theme_Material);
+              checkBottom(context);
+              checkScroll(context);
+            } catch (Throwable e) {
+              error[0] = e;
+            }
+          });
+      if (error[0] != null) throw error[0];
+      if (gesturesOnly) {
+        report.putString("gestures", "PASS");
+        finish(Activity.RESULT_OK, report);
+        return;
+      }
+      Activity host =
+          startActivitySync(
+              new Intent(getTargetContext(), Host.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+      List<String> sent = new ArrayList<>();
+      runOnMainSync(
+          () -> {
+            try {
               checkPanes(host);
               LiveInput field = new LiveInput(host, (type, text) -> sent.add(type + " " + text));
               host.setContentView(field);
