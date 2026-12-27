@@ -621,6 +621,11 @@ class Pairing(QDialog):
         self.status.setWordWrap(True)
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.devices)
+        self.pair_another = QPushButton(label("用二维码配对新设备…", "Pair another device via QR code…"))
+        self.pair_another.setAutoDefault(False)
+        self.pair_another.clicked.connect(self.open_new_pairing)
+        self.pair_another.hide()
+        layout.addWidget(self.pair_another)
         layout.addWidget(self.status)
         self.pages = QTabWidget()
         layout.addWidget(self.pages)
@@ -773,7 +778,10 @@ class Pairing(QDialog):
             action.triggered.connect(lambda _, chosen=path: self.open_phone(chosen))
         self.device_menu.addSeparator()
         self.device_menu.addAction(label("配对另一部手机…", "Pair another phone…"),
-                                   lambda: self.open_phone(new_device_file()))
+                                   self.open_new_pairing)
+
+    def open_new_pairing(self):
+        self.open_phone(new_device_file())
 
     def open_phone(self, path):
         for window in QApplication.topLevelWidgets():
@@ -2140,6 +2148,7 @@ class Pairing(QDialog):
         self.reset_route()
         self.probe_timer.stop()
         self.probe = self.latency_ms = None
+        self.pair_another.show()
         self.hide_button.show()
         self.deadline = float("inf")
         self.last = None
@@ -2801,6 +2810,7 @@ class Pairing(QDialog):
         self.notify_connection(True)
         self.saved_port = self.server.serverPort() or getattr(self, "saved_port", 0)
         self.update_device_label()
+        self.pair_another.show()
         self.hide_button.show()
         if self.modern:
             self.phone.setMaxAllowedIncomingFrameSize(MAX_IMAGE + TARGET_BYTES + PHOTO_HEADER)
@@ -3036,6 +3046,7 @@ class Pairing(QDialog):
         if self.advertisement:
             self.advertisement.close()
             self.advertisement = None
+        self.pair_another.hide()
         self.hide_button.hide()
         if self.sharing_badge is not None:
             self.sharing_badge.hide()

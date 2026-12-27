@@ -213,6 +213,7 @@ def test_remember_reconnect_reopen_and_revoke(share):
     again.show()
     again.open_saved()
     assert again.server.serverPort() == port
+    assert again.pair_another.isVisible() and again.start.isHidden()
     again.hide_button.click()
     client, replies = connect(again, {"resume": token})
     wait_for(lambda: any("screen" in m for m in replies))
@@ -647,7 +648,8 @@ def test_close_unapproved_invitation_cancels(share):
     assert not dialog.server.isListening() and not dialog.secret
 
 
-def test_multiple_phones_share_reconnect_and_revoke_independently(share):
+@pytest.mark.parametrize("entry", ["button", "menu"])
+def test_multiple_phones_share_reconnect_and_revoke_independently(share, entry):
     first, writes = share
 
     def remember(window, name):
@@ -661,11 +663,18 @@ def test_multiple_phones_share_reconnect_and_revoke_independently(share):
 
     one, key1 = remember(first, "Birch")
     first.control.click()
-    first.populate_devices()
-    first.device_menu.actions()[-1].trigger()
+    assert first.pair_another.isVisible()
+    if entry == "button":
+        QTest.mouseClick(first.pair_another, Qt.MouseButton.LeftButton)
+    else:
+        first.populate_devices()
+        first.device_menu.actions()[-1].trigger()
     second = next(w for w in QApplication.topLevelWidgets()
                   if isinstance(w, mobile.Pairing) and w is not first and w.isVisible())
+    assert second.start.isVisible() and second.pair_another.isHidden()
+    assert not second.server.isListening()
     second.start.click()
+    assert not second.qr.pixmap().isNull()
     two, key2 = remember(second, "Cedar")
     assert first.device_file != second.device_file and len(mobile.paired_files()) == 2
     assert first.control.isChecked() and not second.control.isChecked()
