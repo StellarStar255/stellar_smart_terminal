@@ -10,7 +10,7 @@ Keep several terminal tabs in one window, split the terminal into panes, or open
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.36.62 release notes](docs/releases/v1.36.62.md) — Check shared devices, connection status and latency in one menu, pair by QR code, and type directly when the desktop allows input takeover.
+[v1.36.63 release notes](docs/releases/v1.36.63.md) — Check shared devices, connection status and latency in one menu, pair by QR code, and type directly when the desktop allows input takeover.
 
 ![Stellar Smart Terminal screenshot](assets/smart_terminal_example1.png)
 

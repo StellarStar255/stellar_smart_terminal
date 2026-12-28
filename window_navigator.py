@@ -5901,15 +5901,36 @@ class WindowNavigatorPanel(QWidget):
             window.activateWindow()
 
     @staticmethod
+    def _floating_search_key_origin():
+        # AppKit can dispatch a menu shortcut before Qt activates the
+        # floating panel. The native event still identifies its recipient.
+        panel = main_window.MainWindow._global_window_navigator
+        if (panel is None or sip.isdeleted(panel) or not panel.isVisible()
+                or panel.focusWidget() is not panel.search_input):
+            return None
+        try:
+            import objc
+            from AppKit import NSApp, NSEventTypeKeyDown
+            event = NSApp.currentEvent()
+            if event is not None and event.type() == NSEventTypeKeyDown:
+                native = objc.objc_object(c_void_p=int(panel.winId())).window()
+                if native is not None and event.windowNumber() == native.windowNumber():
+                    return panel
+        except (ImportError, AttributeError, RuntimeError):
+            logger.debug("Cannot identify shortcut window", exc_info=True)
+        return None
+
+    @staticmethod
     def _activate_after_dock_restore(app, window, request):
         source = app.activeWindow()
+        search_origin = WindowNavigatorPanel._floating_search_key_origin()
         viewed = source._viewed_window() if isinstance(source, WindowNavigatorPanel) else source
 
         def request_is_current():
             active = app.activeWindow()
             # A still-active minimized window can hand focus back to another
             # terminal while the Dock animation is in progress.
-            source_matches = active in (None, source, viewed, window) or (
+            source_matches = active in (None, source, viewed, window, search_origin) or (
                 source is window and isinstance(active, main_window.MainWindow))
             return (app._navigator_activation_request is request and source_matches
                     and app.applicationState() == Qt.ApplicationState.ApplicationActive

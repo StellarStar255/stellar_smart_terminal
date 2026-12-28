@@ -205,6 +205,28 @@ def test_arrow_shortcut_waits_for_appkit_minimize(qt_still_minimized, monkeypatc
     activate.assert_called_once_with()
 
 
+def test_arrow_shortcut_accepts_delayed_search_activation_only_from_origin(monkeypatch):
+    request = object()
+    app = Mock(_navigator_activation_request=request)
+    app.applicationState.return_value = Qt.ApplicationState.ApplicationActive
+    app.activeModalWidget.return_value = None
+    panel = Mock(spec=WindowNavigatorPanel)
+    origin = Mock(return_value=panel)
+    monkeypatch.setattr(WindowNavigatorPanel, "_floating_search_key_origin", origin)
+    pending = Mock()
+    monkeypatch.setattr("window_navigator._restore_from_dock", pending)
+    WindowNavigatorPanel._activate_after_dock_restore(app, Mock(), request)
+    is_current = pending.call_args.args[1]
+    origin.return_value = None
+    app.activeWindow.return_value = panel
+    assert is_current()
+    app.activeWindow.return_value = Mock(spec=WindowNavigatorPanel)
+    assert not is_current()
+    app.activeWindow.return_value = panel
+    app._navigator_activation_request = object()
+    assert not is_current()
+
+
 @pytest.mark.parametrize("sort_mode", ["manual", "name"])
 def test_arrow_shortcuts_follow_floating_navigator_order(windows, activate_test_window, monkeypatch, sort_mode):
     app, (first, second) = windows
