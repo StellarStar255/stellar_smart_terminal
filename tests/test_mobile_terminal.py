@@ -3624,3 +3624,81 @@ def test_window_folder_alias_and_scope(share, tmp_path):
     alias.symlink_to(tmp_path, target_is_directory=True)
     assert dialog.open_windows(recheck=True)[0][1] == tmp_path.resolve()
     assert not dialog.window_rows(True)[0]["project"]
+
+
+def test_native_window_picker_starts_shell_in_authorized_window(share, tmp_path, monkeypatch):
+    """Exercise the actual navigator, consent dialog, loopback protocol and PTY."""
+    from pathlib import Path
+    from PyQt6.QtCore import QTimer
+    from main_window import MainWindow
+
+    share[0].reject()
+    monkeypatch.setenv("STELLAR_DATA_DIR", str(tmp_path / "settings"))
+    windows = []
+    dialog = phone = child = None
+    try:
+        for name in ("Gallery", "Workshop", "Terrace"):
+            path = tmp_path / name
+            path.mkdir()
+            window = MainWindow()
+            windows.append(window)
+            window.show()
+            window.working_dir_combo.setCurrentText(str(path.resolve()))
+            window._apply_working_dir()
+        owner, destination, excluded = windows
+        QTest.qWait(150)
+        combo = owner.preset_combo
+        margins = owner._preset_combo_container.layout().contentsMargins()
+        assert margins.top() == margins.bottom() == 3
+        assert combo.minimumWidth() == 200
+        assert combo.height() >= combo.fontMetrics().height()
+        dialog = mobile.Pairing(owner, owner.active_terminal)
+        dialog.show()
+        dialog.start.click()
+        phone, frames = connect(dialog, {"secret": dialog.secret, "v": 2})
+        wait_for(lambda: frames)
+        dialog.remember.setChecked(False)
+        dialog.approve()
+        dialog.multiple.click()
+        assert not dialog.window_list.isChecked()
+        dialog.window_list.click()
+        dialog.control.click()
+        dialog.launch.click()
+
+        def approve_selection():
+            prompt = QApplication.activeModalWidget()
+            choices = prompt.findChild(mobile.QListWidget)
+            for i in range(choices.count()):
+                item = choices.item(i)
+                if Path(item.text()).name != "Workshop":
+                    item.setCheckState(Qt.CheckState.Unchecked)
+            prompt.accept()
+
+        QTimer.singleShot(0, approve_selection)
+        dialog.add_windows.click()
+        wait_for(lambda: any(row["name"] == "Workshop" and row["project"]
+                             for row in frames[-1].get("windows", [])))
+        rows = {row["name"]: row for row in frames[-1]["windows"]}
+        assert not rows["Terrace"]["project"]
+        selected = rows["Workshop"]
+        previous = destination.tab_widget.currentWidget()
+        phone.sendTextMessage(json.dumps(dict(launch="shell", target=dialog.selected,
+                                              window=selected["id"], project=selected["project"])))
+        wait_for(lambda: any(f.get("created") for f in frames))
+        actual, child, _ = dialog.targets[dialog.selected]
+        assert actual is destination and child.is_running()
+        assert Path(child._working_dir).resolve() == (tmp_path / "Workshop").resolve()
+        assert destination.tab_widget.currentWidget() is previous
+        assert dialog.pane_info(dialog.selected)["windowID"] == selected["id"]
+        assert excluded.tab_widget.count() == 1
+    finally:
+        if phone is not None:
+            phone.close()
+        if dialog is not None:
+            dialog.reject()
+        if child is not None:
+            child.stop_process()
+        for window in windows:
+            window.close()
+            window.deleteLater()
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
