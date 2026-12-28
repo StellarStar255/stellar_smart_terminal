@@ -302,54 +302,42 @@ def check(folder, *, scene=False, overview=False, stress=False, relay=False, soa
         suite = (ROOT / "tests" / ("PhoneOverviewChecks.swift" if overview else "PhoneChecks.swift")).read_text()
         if relay:
             suite = (ROOT / "tests/PhoneRelayChecks.swift").read_text()
-        for path, key in zip(peers, ("TEST_INVITATION", "OTHER_INVITATION")):
-            if windows and path != peers[0]:
-                break
-            path.mkdir()
-            command = [sys.executable, str(Path(__file__).resolve()), "--peer", str(path)]
-            if windows:
-                command.append("--windows")
-            if relay:
-                command.append("--relay")
-            if soak:
-                command.append("--soak")
-            service = subprocess.Popen(command + (["--stress"] if stress else []))
-            services.append(service)
-            invitation = wait_for_invite(service, path)
-            suite = suite.replace(key, invitation)
-            if relay:
-                port = json.loads(invitation)["port"]
-                paths = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--paths", str(port)],
-                                         stdout=subprocess.PIPE, text=True)
-                services.append(paths)
-                slow, fast, backup, dead = paths.stdout.readline().split()
-                suite = (suite.replace("SLOW_PORT", slow).replace("FAST_PORT", fast)
-                         .replace("BACKUP_PORT", backup).replace("DEAD_PORT", dead))
-                link_file = source / "Link.swift"
-                suite = suite.replace("ROUTE_CYCLES", str(route_cycles))
-                content = link_file.read_text().replace("ProcessInfo.processInfo.isLowPowerModeEnabled",
-                                                        "TrialRoutes.lowPower")
-                # Dropping metadata with an installed callback reports cancellation immediately.
-                # Simulate silence before registering any network callback.
-                probe = "let metadata = NWProtocolWebSocket.Metadata(opcode: .ping)"
-                assert content.count(probe) == 1
-                content = content.replace(probe, """if TrialRoutes.dropResumeProbe {
+        # A cold simulator build can outlast both the peer and the pairing invite.
+        # Load ephemeral values from the installed test app's sandbox at launch.
+        suite = """
+private let trialSettings = try! JSONDecoder().decode(
+    [String: String].self,
+    from: Data(contentsOf: URL.documentsDirectory.appending(path: "trial.json")))
+""" + suite
+        for key in ("TEST_INVITATION", "OTHER_INVITATION"):
+            suite = suite.replace(f'#"{key}"#', f'trialSettings["{key}"]!')
+        if relay:
+            for key in ("SLOW_PORT", "FAST_PORT", "BACKUP_PORT", "DEAD_PORT"):
+                suite = suite.replace(key, f'Int(trialSettings["{key}"]!)!')
+            suite = suite.replace("ROUTE_CYCLES", str(route_cycles))
+            link_file = source / "Link.swift"
+            content = link_file.read_text().replace("ProcessInfo.processInfo.isLowPowerModeEnabled",
+                                                    "TrialRoutes.lowPower")
+            # Dropping metadata with an installed callback reports cancellation immediately.
+            # Simulate silence before registering any network callback.
+            probe = "let metadata = NWProtocolWebSocket.Metadata(opcode: .ping)"
+            assert content.count(probe) == 1
+            content = content.replace(probe, """if TrialRoutes.dropResumeProbe {
             TrialRoutes.dropResumeProbe = false
             return
         }
         """ + probe)
-                login = "self.send(login, on: ws)"
-                assert content.count(login) == 1
-                content = content.replace(login, """if TrialRoutes.interruptNextLogin {
-                            TrialRoutes.interruptNextLogin = false
-                            ws.cancel()
-                            return
-                        }
-                        """ + login)
-                assert content.count("NWConnection(to: .url(url)") == 1
-                link_file.write_text(content.replace("NWConnection(to: .url(url)",
-                                                     "NWConnection(to: .url(TrialRoutes.local(url))"))
-                break
+            login = "self.send(login, on: ws)"
+            assert content.count(login) == 1
+            content = content.replace(login, """if TrialRoutes.interruptNextLogin {
+                        TrialRoutes.interruptNextLogin = false
+                        ws.cancel()
+                        return
+                    }
+                    """ + login)
+            assert content.count("NWConnection(to: .url(url)") == 1
+            link_file.write_text(content.replace("NWConnection(to: .url(url)",
+                                                 "NWConnection(to: .url(TrialRoutes.local(url))"))
         with (entry if overview else source / "Link.swift").open("a") as link:
             link.write("\n" + suite)
         build = folder / "build"
@@ -362,6 +350,31 @@ def check(folder, *, scene=False, overview=False, stress=False, relay=False, soa
             timeout=150)
         try:
             result = Path(sim("get_app_container", device, bundle, "data")) / "Documents/result"
+            settings = {}
+            for path, key in zip(peers, ("TEST_INVITATION", "OTHER_INVITATION")):
+                if windows and path != peers[0]:
+                    break
+                path.mkdir()
+                command = [sys.executable, str(Path(__file__).resolve()), "--peer", str(path)]
+                if windows:
+                    command.append("--windows")
+                if relay:
+                    command.append("--relay")
+                if soak:
+                    command.append("--soak")
+                service = subprocess.Popen(command + (["--stress"] if stress else []))
+                services.append(service)
+                invitation = wait_for_invite(service, path)
+                settings[key] = invitation
+                if relay:
+                    port = json.loads(invitation)["port"]
+                    paths = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--paths", str(port)],
+                                             stdout=subprocess.PIPE, text=True)
+                    services.append(paths)
+                    ports = paths.stdout.readline().split()
+                    settings.update(zip(("SLOW_PORT", "FAST_PORT", "BACKUP_PORT", "DEAD_PORT"), ports, strict=True))
+                    break
+            result.with_name("trial.json").write_text(json.dumps(settings), encoding="utf-8")
             stages = [f"cycle{i}" for i in range(cycles)] if scene else ([] if overview or stress or relay or windows else ["paired"])
             started = time.monotonic()
             first_pid = None
