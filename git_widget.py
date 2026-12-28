@@ -2548,6 +2548,34 @@ class _BranchComboBox(QComboBox):
         self._menu.aboutToHide.connect(super().hidePopup)
         self.apply_language()
 
+    def paintEvent(self, event):
+        # Keep the branch glyph on the closed selector, not in the ref list.
+        from PyQt6.QtWidgets import QStyle, QStyleOptionComboBox, QStylePainter
+        option = QStyleOptionComboBox()
+        self.initStyleOption(option)
+        text = option.currentText
+        option.currentText = ''
+        painter = QStylePainter(self)
+        painter.drawComplexControl(QStyle.ComplexControl.CC_ComboBox, option)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        color = option.palette.text().color()
+        painter.setPen(QPen(color, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.save()
+        painter.translate(9, (self.height() - 16) / 2)
+        painter.drawLine(QPointF(3, 2), QPointF(3, 11))
+        path = QPainterPath(QPointF(3, 11))
+        path.cubicTo(3, 6, 12, 10, 12, 5)
+        painter.drawPath(path)
+        for center in (QPointF(3, 13), QPointF(12, 3)):
+            painter.drawEllipse(center, 2, 2)
+        painter.restore()
+        x, y = self.width() - 14, self.height() / 2
+        painter.drawPolyline(QPointF(x - 3, y - 1.5), QPointF(x, y + 1.5), QPointF(x + 3, y - 1.5))
+        rect = self.rect().adjusted(31, 0, -26, 0)
+        painter.setPen(color)
+        painter.drawText(rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                         self.fontMetrics().elidedText(text, Qt.TextElideMode.ElideMiddle, rect.width()))
+
     def apply_language(self):
         self._search.setPlaceholderText(t("git.filter_refs"))
         self._search.setAccessibleName(self._search.placeholderText())
@@ -2654,91 +2682,52 @@ class GitHeaderWidget(QFrame):
         layout.setContentsMargins(10, 8, SIDEBAR_ACTION_RIGHT_MARGIN, 8)
         layout.setSpacing(SIDEBAR_ACTION_SPACING)
 
-        # 标题
-        self.title_label = QLabel(t("git.source_control"))
-        self.title_label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
-        self.title_label.setMinimumWidth(1)
-        self.title_label.setStyleSheet(f"""
-            QLabel {{
-                color: {self.theme.get('text', '#eaeaea')};
-                font-weight: bold;
-                font-size: 13px;
-            }}
-        """)
-        layout.addWidget(self.title_label)
+        self.setAccessibleName(t("git.source_control"))
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
         # 分支选择器
         self._head_ref = ('unknown', '')
-        self.branch_label = ElidedLabel(t("git.switch_branch"))
         self.branch_combo = _BranchComboBox()
+        self.branch_combo.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect)
         self.branch_combo.setToolTip(t("git.switch_branch"))
         self.branch_combo.setAccessibleName(t("git.switch_branch"))
-        self.branch_label.setBuddy(self.branch_combo)
+        self.branch_combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
+        self.branch_combo.setMinimumHeight(28)
         self.branch_combo.setMinimumWidth(120)
         self.branch_combo.activated.connect(self._on_combo_changed)
         # 右键菜单：在下拉列表里右击本地分支可删除（远程/tag/当前分支不显示删除项）
         view = self.branch_combo.picker
         view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         view.customContextMenuRequested.connect(self._on_branch_combo_context_menu)
-        selector = QVBoxLayout()
-        selector.setSpacing(2)
-        selector.addWidget(self.branch_label)
-        selector.addWidget(self.branch_combo)
-        layout.addLayout(selector, 1)
+        layout.addWidget(self.branch_combo, 1)
 
-        # 刷新 / 设置：两个统一风格的线条图标按钮（图标在 _update_style 里按主题色绘制）
-        # 「新建分支」已移入设置菜单，避免它紧挨刷新按钮时被误点而意外建分支。
+        # 刷新、贮藏和设置按钮与分支框等高。
         self.refresh_btn = QPushButton()
         self.refresh_btn.setToolTip(t("git.refresh_tooltip"))
-        self.refresh_btn.setFixedSize(28, 28)
-        self.refresh_btn.setIconSize(QSize(16, 16))
         self.refresh_btn.clicked.connect(self.refresh_clicked.emit)
-        layout.addWidget(self.refresh_btn)
 
         # Stash：贮藏当前修改 / 管理已有 stash
         self.stash_btn = QPushButton()
         self.stash_btn.setToolTip(t("git.stash_tooltip"))
-        self.stash_btn.setFixedSize(28, 28)
-        self.stash_btn.setIconSize(QSize(16, 16))
         self.stash_btn.clicked.connect(self.stash_clicked.emit)
-        layout.addWidget(self.stash_btn)
 
         self.settings_btn = QPushButton()
         self.settings_btn.setToolTip(t("git.settings_tooltip"))
-        self.settings_btn.setFixedSize(28, 28)
-        self.settings_btn.setIconSize(QSize(16, 16))
         self.settings_btn.clicked.connect(self.settings_clicked.emit)
-        layout.addWidget(self.settings_btn)
+
+        for button in (self.refresh_btn, self.stash_btn, self.settings_btn):
+            # Cocoa's native push-button margins can extend beyond the row.
+            button.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect)
+            button.setFixedWidth(28)
+            button.setMinimumHeight(28)
+            button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Minimum)
+            button.setIconSize(QSize(16, 16))
+            layout.addWidget(button)
 
         # 走完整的 apply_theme：三个工具按钮的图标只在那里画。面板现在是
         # 首次打开才构建的，主窗口只在换主题时才会再调 apply_theme——只做
         # _update_style 的话，按钮从建出来到换主题前一直是没有图标的空方块。
-        self.title_label.installEventFilter(self)
         self.apply_theme(self.theme)
-
-    def _fit_title(self):
-        layout = self.layout()
-        margins = layout.contentsMargins()
-        buttons = (self.refresh_btn, self.stash_btn, self.settings_btn)
-        required = (margins.left() + margins.right() + layout.spacing() * 4
-                    + self.title_label.sizeHint().width() + self.branch_combo.minimumWidth()
-                    + sum(button.width() for button in buttons))
-        self.title_label.setVisible(self.width() >= required)
-
-    def eventFilter(self, watched, event):
-        if watched is self.title_label and event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
-            # Hidden labels may finish applying a stylesheet after the font event.
-            QCoreApplication.postEvent(self, QEvent(QEvent.Type.LayoutRequest))
-        return super().eventFilter(watched, event)
-
-    def resizeEvent(self, event):
-        self._fit_title()
-        super().resizeEvent(event)
-
-    def event(self, event):
-        if event.type() == QEvent.Type.LayoutRequest and hasattr(self, "settings_btn"):
-            self._fit_title()
-        return super().event(event)
 
     def _update_style(self):
         """更新样式"""
@@ -2878,14 +2867,6 @@ class GitHeaderWidget(QFrame):
         self.theme = theme
         self._update_style()
 
-        self.title_label.setStyleSheet(f"""
-            QLabel {{
-                color: {theme.get('text', '#eaeaea')};
-                font-weight: bold;
-                font-size: 13px;
-            }}
-        """)
-
         self.branch_combo.setStyleSheet(f"""
             QComboBox {{
                 background-color: {theme.get('input_bg', theme.get('bg_medium', '#16213e'))};
@@ -2927,12 +2908,10 @@ class GitHeaderWidget(QFrame):
 
     def apply_language(self):
         """更新语言相关的 UI 文本"""
-        self.title_label.setText(t("git.source_control"))
-        self.branch_label.setText(t("git.switch_branch"))
+        self.setAccessibleName(t("git.source_control"))
         self.branch_combo.apply_language()
         self.branch_combo.setToolTip(t("git.switch_branch"))
         self.branch_combo.setAccessibleName(t("git.switch_branch"))
-        self._fit_title()
         for index in range(self.branch_combo.count()):
             data = self.branch_combo.itemData(index)
             if data:

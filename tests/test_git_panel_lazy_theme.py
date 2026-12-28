@@ -49,29 +49,26 @@ class TestGitPanelLazyTheme(unittest.TestCase):
         for name in ('refresh_btn', 'stash_btn', 'settings_btn'):
             self.assertFalse(getattr(header, name).icon().isNull(), f"{name} has no icon")
 
-    def test_hidden_title_reappears_when_font_shrinks_at_fixed_width(self):
+    def test_branch_row_expands_without_extra_labels(self):
         from git_widget import GitHeaderWidget
+        from i18n import t
         header = GitHeaderWidget()
         self.addCleanup(header.deleteLater)
-        label = header.title_label
-        label.setText("Source Control")
-        from PyQt6.QtTest import QTest
-        label.setStyleSheet("font-size:11px; font-weight:bold")
-        header.resize(800, 56)
         header.show()
-        QTest.qWait(10)
-        # Use the platform's natural small-font width, then hold it fixed.
-        header.resize(header.sizeHint().width() + 4, header.height())
-        for size, visible in ((32, False), (11, True), (32, False), (11, True)):
-            label.setStyleSheet(f"font-size:{size}px; font-weight:bold")
-            for _ in range(100):
-                QTest.qWait(10)
-                if label.isVisible() == visible:
-                    break
-            self.assertEqual(label.isVisible(), visible,
-                             (size, label.font().pixelSize(), label.sizeHint(), header.size()))
-            if visible:
-                self.assertGreaterEqual(label.width(), label.sizeHint().width())
+        selector = header.branch_combo
+        self.assertEqual(header.layout().count(), 4)
+        self.assertEqual(selector.toolTip(), t('git.switch_branch'))
+        self.assertEqual(selector.accessibleName(), selector.toolTip())
+        widths = []
+        for width in (285, 800, 285):
+            header.resize(width, header.sizeHint().height())
+            self.app.processEvents()
+            widths.append(selector.width())
+            for button in (header.refresh_btn, header.stash_btn, header.settings_btn):
+                self.assertEqual(button.y(), selector.y())
+                self.assertEqual(button.height(), selector.height())
+        self.assertEqual(widths[0], widths[2])
+        self.assertEqual(widths[1] - widths[0], 800 - 285)
 
     def test_branch_combo_filter_handles_qt_events_without_python_popup_attributes(self):
         from PyQt6.QtCore import QEvent, QTimerEvent, Qt

@@ -490,8 +490,7 @@ def test_git_font_matches_across_panel_open_order(windows):
         late._toggle_git_panel()
         original_lang = get_language()
         try:
-            for lang, size, expected in (('es', 11, (12, 11)), ('zh', 16, (17, 16)),
-                                         ('es', 0, (13, 12))):
+            for lang, size in (('es', 11), ('zh', 16), ('es', 0)):
                 early.lang_combo.setCurrentIndex(early.lang_combo.findData(lang))
                 late._toggle_git_panel()
                 select(early, size)
@@ -499,11 +498,12 @@ def test_git_font_matches_across_panel_open_order(windows):
                 wait_for_appearance(late)
                 for window in (early, late):
                     panel = window.git_panel
-                    labels = (panel.header.title_label,
-                              panel.changes_widget.staged_section.title_label)
+                    combo = panel.header.branch_combo
                     assert window.lang_combo.currentData() == lang
-                    assert labels[0].text() == t('git.source_control')
-                    assert tuple(label.font().pixelSize() for label in labels) == expected
+                    assert combo.accessibleName() == t('git.switch_branch')
+                    assert combo.font().pixelSize() == (size or app.font().pixelSize())
+                    title = panel.changes_widget.staged_section.title_label
+                    assert title.font().pixelSize() == (size or 12)
         finally:
             early.lang_combo.setCurrentIndex(early.lang_combo.findData(original_lang))
 
@@ -559,8 +559,8 @@ def test_new_window_uses_latest_font(windows, dock_mode):
         try:
             assert fresh.gui_font_spin.currentData() == 20
             panel = fresh._ensure_git_panel()
-            panel.header.title_label.ensurePolished()
-            assert panel.header.title_label.font().pixelSize() == 22
+            panel.header.branch_combo.ensurePolished()
+            assert panel.header.branch_combo.font().pixelSize() == 20
             assert panel.graph_widget._canvas._font.pixelSize() == 20
         finally:
             fresh._force_closing = True
@@ -569,7 +569,7 @@ def test_new_window_uses_latest_font(windows, dock_mode):
             app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
-def test_git_header_fits_spanish_title_and_actions(windows):
+def test_git_header_fits_spanish_selector_and_actions(windows):
     from PyQt6.QtCore import Qt
     from i18n import get_language, t
 
@@ -584,22 +584,20 @@ def test_git_header_fits_spanish_title_and_actions(windows):
         header.show()
         for size in (11, 20, 32):
             select(win, size)
-            label = header.title_label
+            wait_for_appearance(win)
             app.processEvents()
-            label.ensurePolished()
-            text_width = label.fontMetrics().horizontalAdvance(label.text())
-            for width in (285, max(850, 2 * text_width + header.minimumSizeHint().width()), 285):
+            for width in (285, 850, 285):
                 header.resize(width, header.sizeHint().height())
                 app.processEvents()
-                assert label.text() == t('git.source_control')
+                combo = header.branch_combo
+                assert header.accessibleName() == t('git.source_control')
+                assert combo.accessibleName() == t('git.switch_branch')
                 assert header.minimumSizeHint().width() <= width
                 assert header.settings_btn.geometry().right() < width
-                if width == 285:
-                    assert label.isHidden()
-                    assert header.branch_combo.width() > header.branch_combo.minimumWidth()
-                else:
-                    assert label.isVisible()
-                    assert label.width() >= text_width
+                assert combo.width() > combo.minimumWidth()
+                assert combo.height() >= combo.fontMetrics().height()
+                assert combo.geometry().right() < header.refresh_btn.x()
+                assert combo.height() == header.settings_btn.height()
     finally:
         win.lang_combo.setCurrentIndex(win.lang_combo.findData(original_lang))
 
