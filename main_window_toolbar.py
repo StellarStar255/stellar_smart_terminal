@@ -519,7 +519,7 @@ class ToolbarMixin:
                 background-color: #16213e;
                 border: 2px solid #3d3d5c;
                 border-radius: 6px;
-                padding: 8px 12px;
+                padding: 5px 12px;
                 padding-right: 36px;
                 color: #eaeaea;
                 font-size: 12px;
@@ -589,7 +589,8 @@ class ToolbarMixin:
         # 用容器包裹 preset_combo，使其在工具栏中自动扩展填满可用空间
         self._preset_combo_container = QWidget()
         _pc_layout = QHBoxLayout(self._preset_combo_container)
-        _pc_layout.setContentsMargins(0, 0, 0, 0)
+        # 将上下各 3px 从框内移到框外，保留原行高和大字号所需空间。
+        _pc_layout.setContentsMargins(0, 3, 0, 3)
         _pc_layout.setSpacing(0)
         _pc_layout.addWidget(self.preset_combo)
         self._preset_combo_container.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)

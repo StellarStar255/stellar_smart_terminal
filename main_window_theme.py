@@ -1017,7 +1017,7 @@ class ThemeMixin:
                     background-color: {t.get('input_bg', t['bg_medium'])};
                     border: {bw} solid {t['border']};
                     border-radius: 6px;
-                    padding: 8px 12px;
+                    padding: 5px 12px;
                     padding-right: 36px;
                     color: {t['text']};
                     font-size: 12px;
