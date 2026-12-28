@@ -12,7 +12,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.36.65 更新说明](docs/releases/v1.36.65.md) — 在 iPhone 上查看尚未启动终端的电脑窗口，选择已授权的窗口新建终端或启动 Codex，电脑保持原来的标签页。
+[v1.36.66 更新说明](docs/releases/v1.36.66.md) — 在 iPhone 上查看尚未启动终端的电脑窗口，选择已授权的窗口新建终端或启动 Codex，电脑保持原来的标签页。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 

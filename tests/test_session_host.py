@@ -916,8 +916,9 @@ def test_disconnected_job_exits_without_waiting_for_expiry(home):
     b.stop(detach=True)
     wait(lambda: not h.request(b.sid, 'status')['attached'])
     wait(lambda: any(r['id'] == b.sid and r['outcome'] == 'completed' for r in h.recent_exits()))
-    assert not h.credential(b.sid).exists()
-    assert not h.credential(b.sid).with_suffix('.owner').exists()
+    # run_host writes the exit record before unlinking both session files.
+    key = h.credential(b.sid)
+    wait(lambda: not key.exists() and not key.with_suffix('.owner').exists())
 
 
 @pytest.mark.skipif(sys.platform != 'darwin', reason='macOS bundles')
@@ -1297,7 +1298,8 @@ def test_start_dropdown_and_manager_entries(home, monkeypatch, move_pointer):
 
         QTimer.singleShot(100, pick)
         QTest.mouseClick(win.start_options, Qt.MouseButton.LeftButton)
-        QTest.qWait(120)
+        # A busy event loop can return from qWait before dispatching pick.
+        wait(lambda: bool(seen), app, timeout=3)
         assert seen == [True] and len(calls) == 2 and 'managed' not in calls[-1]
         hover(win.manage_preset_btn)
         assert win.start_options.grab().toImage() == idle
