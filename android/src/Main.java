@@ -542,7 +542,7 @@ public final class Main extends Activity implements Link.Events {
       Spannable text = Screen.render(data);
       BottomHint.mark(text, program, this::backToBottom);
       output.setText(text);
-      if (follow) scroll.post(() -> scroll.scrollTo(0, output.getBottom()));
+      if (follow) scroll.followNextLayout(changed);
     }
     refresh();
   }
@@ -570,26 +570,47 @@ public final class Main extends Activity implements Link.Events {
           if (frame != null) updateSidebar(frame.optJSONArray("panes"));
         })) return;
     paneSignature = signature;
-    sidebar.removeAllViews();
-    TextView heading = label("共享终端", 16, MUTED);
-    if (panes != null && panes.length() > 1) {
-      heading.setText("共享终端  ·  长按排序");
-      heading.setTextSize(14);
+    List<JSONObject> ordered = paneOrder.sorted(panes);
+    boolean rebuild = sidebar.getChildCount() != ordered.size() + 1;
+    for (int i = 0; !rebuild && i < ordered.size(); i++) {
+      rebuild = !PaneOrder.identity(ordered.get(i)).equals(sidebar.getChildAt(i + 1).getTag());
     }
-    heading.setPadding(dp(10), dp(10), 0, dp(16));
-    sidebar.addView(heading);
-    for (JSONObject pane : paneOrder.sorted(panes)) {
+    if (rebuild) {
+      sidebar.removeAllViews();
+      boolean sortable = ordered.size() > 1;
+      TextView heading = label(sortable ? "共享终端  ·  长按排序" : "共享终端", sortable ? 14 : 16, MUTED);
+      heading.setPadding(dp(10), dp(10), 0, dp(16));
+      sidebar.addView(heading);
+    }
+    for (int i = 0; i < ordered.size(); i++) {
+      JSONObject pane = ordered.get(i);
       String id = pane.optString("id");
       boolean current = id.equals(target);
       boolean waiting = "waiting".equals(pane.optString("state"));
       boolean unread = "1".equals(pane.optString("unread"));
-      LinearLayout row = box(true, Color.TRANSPARENT, 12);
-      round(row, current ? 0xff392c22 : Color.TRANSPARENT);
-      TextView name = label(pane.optString("name"), 16, current ? GOLD : TEXT);
-      name.setMaxLines(2);
-      name.setEllipsize(TextUtils.TruncateAt.END);
-      name.setTypeface(Typeface.DEFAULT_BOLD);
-      row.addView(name);
+      if (rebuild) {
+        LinearLayout row = box(true, Color.TRANSPARENT, 12);
+        TextView name = label("", 16, TEXT);
+        name.setMaxLines(2);
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        name.setTypeface(Typeface.DEFAULT_BOLD);
+        row.addView(name);
+        TextView detail = label("", 13, MUTED);
+        detail.setSingleLine();
+        detail.setEllipsize(TextUtils.TruncateAt.END);
+        detail.setPadding(0, dp(4), 0, 0);
+        row.addView(detail);
+        row.setFocusable(true);
+        paneList.addPane(row, PaneOrder.identity(pane));
+      }
+      LinearLayout row = (LinearLayout) sidebar.getChildAt(i + 1);
+      TextView name = (TextView) row.getChildAt(0), detail = (TextView) row.getChildAt(1);
+      if (rebuild || row.isSelected() != current) {
+        round(row, current ? 0xff392c22 : Color.TRANSPARENT);
+        row.setSelected(current);
+        name.setTextColor(current ? GOLD : TEXT);
+      }
+      if (!pane.optString("name").contentEquals(name.getText())) name.setText(pane.optString("name"));
       String project = pane.optString("project");
       String activity = pane.optString("state");
       String state =
@@ -600,19 +621,10 @@ public final class Main extends Activity implements Link.Events {
                   : unread
                       ? "新输出"
                       : "idle".equals(activity) ? "空闲" : "output".equals(activity) ? "有输出" : "运行中";
-      TextView detail =
-          label(
-              state + (project.isEmpty() ? "" : "  ·  " + project),
-              13,
-              waiting ? 0xffffd648 : unread && !current ? GREEN : MUTED);
-      detail.setSingleLine();
-      detail.setEllipsize(TextUtils.TruncateAt.END);
-      detail.setPadding(0, dp(4), 0, 0);
-      row.addView(detail);
-      row.setSelected(current);
-      row.setFocusable(true);
+      String description = state + (project.isEmpty() ? "" : "  ·  " + project);
+      if (!description.contentEquals(detail.getText())) detail.setText(description);
+      detail.setTextColor(waiting ? 0xffffd648 : unread && !current ? GREEN : MUTED);
       row.setOnClickListener(v -> selectPane(id));
-      paneList.addPane(row, PaneOrder.identity(pane));
     }
   }
 
@@ -647,7 +659,7 @@ public final class Main extends Activity implements Link.Events {
     prefs.edit().putInt("size", size).apply();
     boolean follow = !scroll.canScrollVertically(1);
     output.setTextSize(size);
-    if (follow) scroll.post(() -> scroll.scrollTo(0, output.getBottom()));
+    if (follow) scroll.followNextLayout(false);
   }
 
   private void readOutput() {
@@ -744,7 +756,7 @@ public final class Main extends Activity implements Link.Events {
     scroll.addOnLayoutChangeListener(
         (v, l, t, r, b, ol, ot, or, ob) -> {
           if (b < ob && output.getHeight() <= scroll.getScrollY() + ob - ot + dp(12))
-            scroll.post(() -> scroll.scrollTo(0, output.getBottom()));
+            scroll.scrollTo(0, output.getBottom());
         });
     controls = box(true, PANEL, 6);
     content.addView(controls);
@@ -754,7 +766,7 @@ public final class Main extends Activity implements Link.Events {
             "",
             false,
             () -> {
-              if (pending != null || preparing) return;
+              if (!writable || pending != null || preparing) return;
               live.resetInput();
               draft.clearFocus();
               chat = !chat;
@@ -808,6 +820,7 @@ public final class Main extends Activity implements Link.Events {
               names[i],
               false,
               () -> {
+                if (!writable) return;
                 if (key.equals("interrupt")) {
                   String origin = draftKey;
                   confirm(
@@ -899,8 +912,14 @@ public final class Main extends Activity implements Link.Events {
 
   private void refresh() {
     scroll.bind(frame, writable && !preparing && !submitting);
-    boolean busy =
-        frame.optBoolean("inputBusy") && frame.optBoolean("control") && selecting.isEmpty();
+    // A selection temporarily revokes input, not the current pane's layout.
+    // Keep its footer in place until the destination's permissions arrive.
+    if (!selecting.isEmpty()) {
+      draft.setEnabled(false);
+      live.setEnabled(false);
+      return;
+    }
+    boolean busy = frame.optBoolean("inputBusy") && frame.optBoolean("control");
     controls.setVisibility(writable || busy ? View.VISIBLE : View.GONE);
     controls.getChildAt(0).setVisibility(writable ? View.VISIBLE : View.GONE);
     mode.setText(chat ? "对话 ▾" : "实时 ▾");
@@ -1009,6 +1028,7 @@ public final class Main extends Activity implements Link.Events {
   }
 
   private void ownership() {
+    if (!selecting.isEmpty()) return;
     String revision = frame.optString("inputRevision"), origin = draftKey;
     boolean take = frame.optBoolean("inputBusy");
     Runnable action =

@@ -122,9 +122,17 @@ public final class Checks extends Instrumentation {
     check(requests.size() == 3 && !f.reply(2, true), "old gesture and acknowledgement");
     content.setMinimumHeight(size * 3);
     content.requestLayout();
+    page.fling(4000);
+    page.followNextLayout(true);
     page.measure(exact, exact);
     page.layout(0, 0, size, size);
+    page.computeScroll();
+    check(page.getScrollY() == size * 2, "new pane at bottom before first draw");
     page.scrollTo(0, size);
+    page.requestLayout();
+    page.measure(exact, exact);
+    page.layout(0, 0, size, size);
+    check(page.getScrollY() == size, "ordinary layout keeps reading position");
     check(page.canScrollVertically(-1) && page.canScrollVertically(1), "middle of long screen");
     f.start();
     f.move(165);

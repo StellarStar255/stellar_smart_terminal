@@ -15,7 +15,7 @@ final class TerminalScroll extends ScrollView {
   private String target = "", session = "", alternate = "";
   private String ticket;
   private float x, y, travel;
-  private boolean tracking;
+  private boolean tracking, follow, stopFling;
   private int direction, deferred;
   private final Runnable timeout = () -> complete(false);
 
@@ -25,6 +25,26 @@ final class TerminalScroll extends ScrollView {
     this.failed = failed;
     density = getResources().getDisplayMetrics().density;
     setOverScrollMode(OVER_SCROLL_NEVER);
+  }
+
+  // A posted scroll may run before measurement or after the first draw.
+  // Resolve the new range as part of the same layout as the new text.
+  void followNextLayout(boolean paneChanged) {
+    stopFling |= paneChanged;
+    follow = true;
+    requestLayout();
+  }
+
+  @Override
+  protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+    super.onLayout(changed, left, top, right, bottom);
+    if (follow) {
+      follow = false;
+      if (getChildCount() > 0) scrollTo(0, getChildAt(0).getBottom());
+      // Replace the previous pane's inertia at the new offset, not the old one.
+      if (stopFling) fling(0);
+      stopFling = false;
+    }
   }
 
   void bind(JSONObject frame, boolean writable) {
