@@ -476,14 +476,14 @@ class ThemeMixin:
             QToolBar QLabel {{
                 color: {t.get('toolbar_label', t['text_dim'])};
             }}
-            QStatusBar QPushButton#sessionStatus {{
+            QStatusBar QPushButton#sessionStatus, QStatusBar QPushButton#phoneShareStatus {{
                 color: {t['text']};
                 background: transparent;
                 border: none;
                 border-radius: 4px;
                 padding: 2px 8px;
             }}
-            QStatusBar QPushButton#sessionStatus:hover {{
+            QStatusBar QPushButton#sessionStatus:hover, QStatusBar QPushButton#phoneShareStatus:hover {{
                 background-color: {t['bg_hover']};
             }}
             QStatusBar {{

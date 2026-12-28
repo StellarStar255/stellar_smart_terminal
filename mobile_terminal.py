@@ -15,13 +15,13 @@ import time
 import unicodedata
 
 from PyQt6 import sip
-from PyQt6.QtCore import Qt, QTimer, QSysInfo, QSettings, QProcess
+from PyQt6.QtCore import QPoint, Qt, QTimer, QSysInfo, QSettings, QProcess
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PyQt6.QtNetwork import (QHostAddress, QNetworkInterface, QSslCertificate,
                              QSslConfiguration, QSslKey, QSsl, QSslSocket)
 from PyQt6.QtWebSockets import QWebSocketServer
 from PyQt6.QtWidgets import (QAbstractItemView, QHeaderView, QTableWidget, QTableWidgetItem, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QLabel, QLineEdit, QMenu, QMessageBox,
-                             QHBoxLayout, QListWidget, QListWidgetItem, QPushButton, QTabWidget, QVBoxLayout, QWidget)
+                             QHBoxLayout, QListWidget, QListWidgetItem, QPushButton, QTabWidget, QVBoxLayout, QWidget, QWidgetAction)
 
 from app_logging import get_logger
 from mobile_discovery import Advertisement, ping_route, tailscale_binary, transport_path
@@ -599,7 +599,6 @@ class Pairing(QDialog):
         self.host.textActivated.connect(self.remember_address)
         for option in (self.multiple, self.control, self.launch, self.follow, self.follow_ssh, self.scrollback, self.same_project):
             option.toggled.connect(self.save_settings)
-        self.sharing_badge = None
         self.expiry_prompt = None
         for option in (self.control, self.launch, self.multiple, self.follow, self.follow_ssh, self.scrollback, self.same_project):
             option.toggled.connect(self.publish_state)
@@ -1535,10 +1534,6 @@ class Pairing(QDialog):
         previous = self.parent()
         visible = self.isVisible()
         previous.destroyed.disconnect(self.stop)
-        if self.sharing_badge is not None:
-            previous.statusBar().removeWidget(self.sharing_badge)
-            owner.statusBar().addPermanentWidget(self.sharing_badge)
-            self.sharing_badge.setVisible(not visible)
         if self.expiry_prompt is not None:
             previous.statusBar().removeWidget(self.expiry_prompt)
             owner.statusBar().addPermanentWidget(self.expiry_prompt)
@@ -1551,6 +1546,7 @@ class Pairing(QDialog):
         if visible:
             self.show()
         self.refresh()
+        update_phone_buttons()
 
     def record_share(self, action):
         name = self.phone_name().replace("\n", " ")[:40]
@@ -1753,27 +1749,18 @@ class Pairing(QDialog):
         self.update_startup_note()
         if self.persistent or self.approved:
             self.close_button.setText(label("停止共享", "Stop sharing"))
-        if self.sharing_badge is not None and not sip.isdeleted(self.sharing_badge):
-            self.sharing_badge.setText(self.state_label() + " · " + self.phone_name().replace("&", "&&"))
-            self.sharing_badge.setToolTip(self.summary())
         update_phone_buttons()
 
+    @property
+    def sharing_badge(self):
+        return getattr(self.parent(), "_phone_share_status", None)
+
     def hide_sharing(self):
-        if not (self.approved or self.persistent):
-            return
-        if self.sharing_badge is None:
-            self.sharing_badge = QPushButton(label("手机共享中", "Phone sharing active"))
-            self.sharing_badge.setToolTip(t("menu.mobile_terminal"))
-            self.sharing_badge.clicked.connect(self.restore_window)
-            self.parent().statusBar().addPermanentWidget(self.sharing_badge)
-            self.destroyed.connect(self.sharing_badge.deleteLater)
-        self.publish_state()
-        self.sharing_badge.show()
-        self.hide()
+        if self.approved or self.persistent:
+            self.hide()
+            self.publish_state()
 
     def restore_window(self):
-        if self.sharing_badge is not None:
-            self.sharing_badge.hide()
         self.update_overview()
         self.show()
         self.raise_()
@@ -2136,8 +2123,9 @@ class Pairing(QDialog):
 
     def update_latency_tip(self):
         self.update_route_status()
-        if self.sharing_badge is not None:
-            self.sharing_badge.setToolTip(self.summary())
+        badge = self.sharing_badge
+        if badge is not None and self in badge.rows:
+            badge.update_row(self)
         active = sharing_windows()
         for window in QApplication.topLevelWidgets():
             button = getattr(window, "phone_btn", None)
@@ -3048,8 +3036,6 @@ class Pairing(QDialog):
             self.advertisement = None
         self.pair_another.hide()
         self.hide_button.hide()
-        if self.sharing_badge is not None:
-            self.sharing_badge.hide()
         self.echo_timer.stop()
         self.wheel_tail.stop()
         self.launch_timer.stop()
@@ -3123,13 +3109,140 @@ def sharing_windows():
             if isinstance(w, Pairing) and (w.approved or w.persistent)]
 
 
+class PhoneShareStatus(QPushButton):
+    """One status entry per hosting window, independent of dialog visibility."""
+
+    def __init__(self, owner):
+        super().__init__(owner.statusBar())
+        self.setObjectName("phoneShareStatus")
+        self.setFlat(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.popup = QMenu(self)
+        self.popup.setToolTipsVisible(True)
+        self.rows = {}
+        self.popup.aboutToHide.connect(self.rows.clear)
+        self.popup.hovered.connect(self.highlight)
+        self.clicked.connect(self.open_list)
+        owner.statusBar().addPermanentWidget(self)
+
+    def highlight(self, active):
+        for action, *_ in self.rows.values():
+            row = action.defaultWidget()
+            color = self.hover_color if action is active else "transparent"
+            row.setStyleSheet(f"#deviceRow {{ background-color: {color}; border-radius: 5px; }}")
+
+    def sync(self, devices):
+        if self.rows and self.rows.keys() != set(devices):
+            self.popup.close()
+        self.setVisible(bool(devices))
+        if not devices:
+            return
+        from git_widget import _make_git_tool_icon
+        self.setText(label("手机共享", "Phone sharing") + f" · {len(devices)}  ▾")
+        color = phone_status_color(devices)
+        if self.property("phoneColor") != color:
+            self.setIcon(_make_git_tool_icon("phone", color, 16))
+            self.setProperty("phoneColor", color)
+        set_phone_tip(self, devices)
+        for window in self.rows:
+            self.update_row(window)
+
+    def open_list(self):
+        owner = self.window()
+        devices = [w for w in sharing_windows() if w.parent() is owner]
+        if not devices:
+            return
+        menu = self.popup
+        menu.clear()
+        from main_window_theme import menu_qss
+        from themes import THEMES
+        theme = THEMES.get(getattr(owner, "current_theme", ""), THEMES["午夜黑"])
+        self.hover_color = theme["bg_hover"]
+        menu.setStyleSheet(menu_qss(theme, padding="6px", radius="10px") + f"""
+            QMenu QLabel {{ color: {theme['text']}; background: transparent; border: none; }}
+            QMenu QLabel#deviceDetail {{ color: {theme['text_dim']}; }}
+        """)
+        menu.addAction(label("＋  配对新手机…", "＋  Pair new phone…"),
+                       lambda: show_pairing(owner, device=new_device_file())).setObjectName("phonePair")
+        menu.addSeparator()
+        for window in sorted(devices, key=lambda w: (not w.approved, w.phone_name().casefold(), str(w.device_file))):
+            action = QWidgetAction(menu)
+            action.setObjectName("phoneDevice")
+            row = QWidget()
+            row.setObjectName("deviceRow")
+            row.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            row.setMinimumWidth(max(318, menu.fontMetrics().horizontalAdvance("0") * 38))
+            layout = QHBoxLayout(row)
+            layout.setContentsMargins(14, 10, 14, 10)
+            layout.setSpacing(10)
+            dot, name, detail, status = (QLabel() for _ in range(4))
+            for part in (dot, name, detail, status):
+                part.setTextFormat(Qt.TextFormat.PlainText)
+            font = name.font()
+            font.setBold(True)
+            name.setFont(font)
+            detail.setObjectName("deviceDetail")
+            status.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            dot.setFixedSize(8, 8)
+            layout.addWidget(dot)
+            lines = QVBoxLayout()
+            lines.setSpacing(3)
+            lines.addWidget(name)
+            lines.addWidget(detail)
+            layout.addLayout(lines, 1)
+            layout.addWidget(status)
+            action.setDefaultWidget(row)
+            action.triggered.connect(window.restore_window)
+            menu.addAction(action)
+            self.rows[window] = action, dot, name, detail, status
+            self.update_row(window)
+        menu.addSeparator()
+        menu.addAction(label("管理共享设备…", "Manage shared devices…"),
+                       lambda: show_overview(owner)).setObjectName("phoneOverview")
+        size = menu.sizeHint()
+        menu.popup(self.mapToGlobal(QPoint(self.width() - size.width(), -size.height() - 5)))
+
+    def update_row(self, window):
+        action, dot, name, detail, status = self.rows[window]
+        title = window.nickname.text().strip() or label("未命名手机", "Unnamed phone")
+        title = " ".join(title.split())
+        name.setText(name.fontMetrics().elidedText(title, Qt.TextElideMode.ElideMiddle, 240))
+        dot.setStyleSheet(f"background: {phone_status_color([window])}; border-radius: 4px")
+        state = window.state_label()
+        if window.approved and window.latency_ms is not None:
+            state += f" · {window.latency_ms} ms"
+        status.setText(state)
+        host = window.host.currentText()
+        port = window.server.serverPort() or getattr(window, "saved_port", None)
+        if (window.approved and window.phone and not sip.isdeleted(window.phone)
+                and window.phone.peerAddress().toString() in window.relay_hosts()):
+            route = label("中继", "Relay")
+        elif host and not QHostAddress(host).isNull():
+            route = {"tailscale": "Tailscale", "lan": label("局域网", "LAN"),
+                     "loopback": label("本机", "Local")}[network_kind(host.split("%")[0])]
+        else:
+            route = ""
+        details = " · ".join(filter(None, [route, label(f"端口 {port}", f"Port {port}") if port else "",
+                                          window.permission_text().split(" · ")[0]]))
+        detail.setText(details)
+        action.setText(f"{title} · {state} · {details}".replace("&", "&&"))
+        action.setToolTip(window.summary())
+        action.defaultWidget().setAccessibleName(f"{title} · {state} · {details}")
+
+
+PHONE_COLORS = {"offline": "#ef4444", "connected": "#22c55e", "waiting": "#f59e0b"}
+
+
+def phone_status_color(devices):
+    states = {w.connection_state() for w in devices}
+    return next((color for state, color in PHONE_COLORS.items() if state in states), "#959ba6")
+
+
 def update_phone_button(button, active=None):
     from git_widget import _make_git_tool_icon
     if active is None:
         active = sharing_windows()
-    colors = {"offline": "#ef4444", "connected": "#22c55e", "waiting": "#f59e0b"}
-    states = {w.connection_state() for w in active}
-    color = next((value for key, value in colors.items() if key in states), "#959ba6")
+    color = phone_status_color(active)
     count = sum(w.connection_state() == "connected" for w in active)
     button.setProperty("connectedPhones", count)
     icon = _make_git_tool_icon("phone", color, 16)
@@ -3173,7 +3286,17 @@ def update_phone_buttons():
     if QApplication.closingDown():
         return
     active = sharing_windows()
+    by_owner = {}
+    for device in active:
+        if device.connection_state() != "inactive":
+            by_owner.setdefault(device.parent(), []).append(device)
     for window in QApplication.topLevelWidgets():
+        hosted = by_owner.get(window, ())
+        status = getattr(window, "_phone_share_status", None)
+        if hosted and status is None:
+            window._phone_share_status = status = PhoneShareStatus(window)
+        if status is not None and not sip.isdeleted(status):
+            status.sync(hosted)
         if isinstance(window, Pairing) and hasattr(window, "overview"):
             window.update_overview()
         button = getattr(window, "phone_btn", None)

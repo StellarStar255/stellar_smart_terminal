@@ -121,17 +121,79 @@ def test_hide_preserves_input_and_restores_from_badge_or_menu(share):
     assert not dialog.isVisible() and not dialog.sharing_badge.isHidden()
     client.sendTextMessage(json.dumps({"text": "seed"}))
     wait_for(lambda: writes == [b"seed"])
-    dialog.sharing_badge.click()
-    assert dialog.isVisible() and dialog.sharing_badge.isHidden()
+    badge = dialog.sharing_badge
+    badge.click()
+    wait_for(badge.popup.isVisible)
+    action = next(a for a in badge.popup.actions() if a.objectName() == "phoneDevice")
+    QTest.mouseClick(badge.popup, Qt.MouseButton.LeftButton, pos=badge.popup.actionGeometry(action).center())
+    wait_for(dialog.isVisible)
+    assert not badge.isHidden()
     dialog.hide_button.click()
     mobile.show_pairing(QWidget())
     assert dialog.isVisible() and dialog.control.isChecked()
     dialog.close()
     QTest.qWait(30)
     assert not dialog.isVisible() and dialog.approved and dialog.control.isChecked()
-    dialog.sharing_badge.click()
+    badge.click()
+    QTest.keyClick(badge.popup, Qt.Key.Key_Down)
+    QTest.keyClick(badge.popup, Qt.Key.Key_Down)
+    QTest.keyClick(badge.popup, Qt.Key.Key_Return)
+    wait_for(dialog.isVisible)
     dialog.close_button.click()
     wait_for(lambda: client.state() == QAbstractSocket.SocketState.UnconnectedState)
+
+
+def test_one_status_entry_for_all_hosted_phones(share, monkeypatch):
+    first, _ = share
+    owner = first.parent()
+    owner.show()
+    first.nickname.setText("Birch & Oak")
+    phone, replies = connect(first, {"secret": first.secret, "v": 2})
+    wait_for(lambda: replies)
+    first.approve()
+    first.hide_sharing()
+    second = mobile.Pairing(owner, first.terminal, mobile.new_device_file())
+    second.show()
+    second.start.click()
+    other, messages = connect(second, {"secret": second.secret, "v": 2})
+    wait_for(lambda: messages)
+    second.remember.setChecked(True)
+    second.approve()
+    second.hide_sharing()
+    other.abort()
+    wait_for(lambda: second.connection_state() == "waiting")
+    badge = first.sharing_badge
+    assert badge is second.sharing_badge
+    assert owner.statusBar().findChildren(mobile.PhoneShareStatus) == [badge]
+    assert "· 2" in badge.text() and "Birch" not in badge.text()
+    assert str(second.server.serverPort()) not in badge.text()
+    badge.click()
+    wait_for(badge.popup.isVisible)
+    rows = [a for a in badge.popup.actions() if a.objectName() == "phoneDevice"]
+    assert len(rows) == 2
+    assert first.state_label() in rows[0].text() and second.state_label() in rows[1].text()
+    assert str(second.server.serverPort()) in rows[1].text()
+    first.latency_ms = 23
+    first.update_latency_tip()
+    assert "23 ms" in rows[0].text()
+    QTest.mouseClick(badge.popup, Qt.MouseButton.LeftButton, pos=badge.popup.actionGeometry(rows[1]).center())
+    wait_for(second.isVisible)
+    assert not first.isVisible() and "· 2" in badge.text()
+    second.hide_sharing()
+    badge.click()
+    second.reject()
+    wait_for(lambda: "· 1" in badge.text() and not badge.popup.isVisible())
+    assert first.approved and phone.isValid()
+    opened = []
+    monkeypatch.setattr(mobile, "show_pairing", lambda host, device: opened.append((host, device)))
+    monkeypatch.setattr(mobile, "show_overview", lambda host: opened.append(host))
+    for name in ("phonePair", "phoneOverview"):
+        badge.click()
+        action = next(a for a in badge.popup.actions() if a.objectName() == name)
+        QTest.mouseClick(badge.popup, Qt.MouseButton.LeftButton, pos=badge.popup.actionGeometry(action).center())
+    assert opened[0][0] is owner and opened[0][1] != first.device_file and opened[1] is owner
+    first.reject()
+    assert badge.isHidden()
 
 
 def test_hidden_temporary_share_ends_on_disconnect(share):
@@ -1077,7 +1139,7 @@ def test_toolbar_resumes_recent_phone_in_background_and_reopens_management(share
     client, replies = connect(active, {"resume": token, "v": 2})
     wait_for(lambda: any(frame.get("waiting") for frame in replies))
     mobile.show_pairing(owner, quick_start=True)
-    assert active.isVisible() and active.sharing_badge.isHidden()
+    assert active.isVisible() and not active.sharing_badge.isHidden()
     assert sum(w.server.isListening() for w in owner.findChildren(mobile.Pairing)) == 1
     active.close_button.click()
     wait_for(lambda: client.state() == QAbstractSocket.SocketState.UnconnectedState)
@@ -1160,17 +1222,17 @@ def test_startup_is_opt_in_and_recovers_network_without_duplicate_listener(share
     assert active.state_label() in owner.phone_btn.toolTip()
     offline_icon = owner.phone_btn.icon().pixmap(16, 16).toImage()
     assert active.network_timer.isActive() and not active.isVisible()
-    assert active.state_label() in active.sharing_badge.text()
+    assert active.state_label() in active.sharing_badge.toolTip()
     mobile.start_saved_shares(owner)
     assert mobile.sharing_windows() == [active] and not active.isVisible()
     monkeypatch.setattr(mobile, "addresses", lambda: ["127.0.0.1"])
     active.check_address()
-    assert active.connection_state() == "waiting" and active.state_label() in active.sharing_badge.text()
+    assert active.connection_state() == "waiting" and active.state_label() in active.sharing_badge.toolTip()
     assert active.state_label() in owner.phone_btn.toolTip()
     assert offline_icon != owner.phone_btn.icon().pixmap(16, 16).toImage()
     client, replies = connect(active, {"resume": token, "v": 2})
     wait_for(lambda: active.approved)
-    assert active.connection_state() == "connected" and active.state_label() in active.sharing_badge.text()
+    assert active.connection_state() == "connected" and active.state_label() in active.sharing_badge.toolTip()
     assert active.summary() in owner.phone_btn.toolTip()
     connected = owner.statusBar().currentMessage()
     assert active.phone_name() in connected
