@@ -42,6 +42,27 @@ def select(w, size):
     w.gui_font_spin.setCurrentIndex(w.gui_font_spin.findData(size))
 
 
+def test_toolbar_controls_share_height_across_font_and_layout_changes(windows):
+    app, (w, _) = windows
+    controls = (
+        w.preset_combo, w.preset_switch_btn, w.manage_preset_btn, w.start_btn,
+        w.start_options, w.stop_btn, w.command_palette.line_edit, w.git_toggle_btn,
+        w.split_btn, w.export_btn, w.llm_config_btn, w.phone_btn, w.toolbar_settings_btn,
+        w.gui_font_spin, w.opacity_spin, w.lang_combo, w.theme_combo,
+        w.working_dir_combo, w.dir_back_btn, w.open_dir_window_btn,
+    )
+    for pinned, size in ((True, 13), (False, 32), (True, 13)):
+        w.pin_row2_checkbox.setChecked(pinned)
+        select(w, size)
+        wait_for_appearance(w)
+        app.processEvents()
+        height = w.gui_font_spin.height()
+        assert height >= 28
+        assert all(control.height() == height for control in controls)
+        assert height >= w.command_palette.line_edit.fontMetrics().height() + 6
+        assert (w.llm_config_btn.width(), w.toolbar_settings_btn.width()) == (40, 32)
+
+
 class StyleCounter(QObject):
     def __init__(self):
         super().__init__()

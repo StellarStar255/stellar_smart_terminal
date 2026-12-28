@@ -423,6 +423,24 @@ class ToolbarMixin:
                 window._show_phone_button = enabled
                 window._relayout_toolbars()
 
+    def _sync_toolbar_control_heights(self):
+        # Use the natural combo height even when the font picker is hidden.
+        height = max(28, self.gui_font_spin.sizeHint().height(),
+                     self.command_palette.line_edit.fontMetrics().height() + 6,
+                     self.start_btn.fontMetrics().height() + 6)
+        buttons = (widget for group in self._group_button_dicts.values()
+                   for widget in group.values() if isinstance(widget, QPushButton))
+        for widget in (
+            self.preset_combo, self.preset_switch_btn, self.manage_preset_btn,
+            self.start_group, self.start_btn, self.start_options, self.background_btn,
+            self.stop_btn, self.command_palette.line_edit, self.phone_btn,
+            self.toolbar_settings_btn, self.theme_combo, self.gui_font_spin,
+            self.opacity_spin, self.lang_combo, self.working_dir_combo,
+            self.dir_dropdown_btn, self.dir_back_btn, self.browse_btn,
+            self.open_dir_window_btn, *buttons,
+        ):
+            widget.setFixedHeight(height)
+
     def _toolbar_end_buttons(self):
         if self._show_phone_button:
             return self.phone_btn, self.toolbar_settings_btn
@@ -519,7 +537,7 @@ class ToolbarMixin:
                 background-color: #16213e;
                 border: 2px solid #3d3d5c;
                 border-radius: 6px;
-                padding: 5px 12px;
+                padding: 3px 12px;
                 padding-right: 36px;
                 color: #eaeaea;
                 font-size: 12px;
@@ -560,8 +578,7 @@ class ToolbarMixin:
 
         # 添加切换预设按钮
         self.preset_switch_btn = QPushButton(t("toolbar.switch_preset"))
-        # 高度固定为 32，宽度只给最小值——英文 "Switch" 在 60 宽下会被裁成 "S..."
-        self.preset_switch_btn.setFixedHeight(32)
+        # 宽度只给最小值——英文 "Switch" 在 60 宽下会被裁成 "S..."
         self.preset_switch_btn.setMinimumWidth(72)
         self.preset_switch_btn.setToolTip(t("toolbar.switch_preset_tooltip"))
         self.preset_switch_btn.setStyleSheet("""
@@ -603,7 +620,7 @@ class ToolbarMixin:
         # 否则会落到主窗口 QToolBar QPushButton 的 13px 默认值、与 Switch 不一致。
         self.manage_preset_btn.setStyleSheet("""
             QPushButton {
-                padding: 8px 12px;
+                padding: 3px 12px;
                 font-size: 12px;
             }
         """)
@@ -1009,8 +1026,7 @@ class ToolbarMixin:
         self.llm_config_btn.setIconSize(QSize(20, 20))
         self.llm_config_btn.setObjectName("llmConfigBtn")
         self.llm_config_btn.setToolTip(t("toolbar.llm_config_tooltip"))
-        # 初始高度与默认字号的下拉框对齐，布局完成后跟随实际框高。
-        self.llm_config_btn.setFixedSize(40, 28)
+        self.llm_config_btn.setFixedWidth(40)
         self.llm_config_btn.setStyleSheet("""
             QPushButton {
                 background-color: #7c3aed;
@@ -1036,7 +1052,6 @@ class ToolbarMixin:
 
         # 用下拉框（CenteredComboBox）代替 SpinBox：Auto(0) + 8–32pt
         self.gui_font_spin = CenteredComboBox()
-        self.gui_font_spin.installEventFilter(self)
         self.gui_font_spin.setToolTip(t("toolbar.gui_font_tooltip"))
         self.gui_font_spin.setFixedWidth(90)
         self.gui_font_spin.setMinimumPopupWidth(90)
@@ -1095,7 +1110,7 @@ class ToolbarMixin:
         self.toolbar_settings_btn.setIcon(_make_git_tool_icon('gear', '#eaeaea', 16))
         self.toolbar_settings_btn.setObjectName("toolbarSettingsBtn")
         self.toolbar_settings_btn.setToolTip(t("toolbar.settings_tooltip"))
-        self.toolbar_settings_btn.setFixedSize(32, 32)
+        self.toolbar_settings_btn.setFixedWidth(32)
         self.toolbar_settings_btn.setStyleSheet("""
             QPushButton {
                 background-color: #3d3d5c;
@@ -1111,7 +1126,7 @@ class ToolbarMixin:
         self.phone_btn = QPushButton(self)
         self.phone_btn.hide()
         self.phone_btn.setObjectName("toolbarPhoneBtn")
-        self.phone_btn.setFixedSize(self.toolbar_settings_btn.size())
+        self.phone_btn.setFixedWidth(self.toolbar_settings_btn.width())
         self.phone_btn.setStyleSheet(self.toolbar_settings_btn.styleSheet())
         from mobile_terminal import popup_phone_menu, update_phone_button
         update_phone_button(self.phone_btn)
