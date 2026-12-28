@@ -8,6 +8,8 @@ Keep several terminal tabs in one window, split the terminal into panes, or open
 
 **[Download for macOS, Windows or Linux](https://github.com/StellarStar255/stellar_smart_terminal/releases/latest)**
 
+[Download Android 0.2.7 preview APK](https://github.com/StellarStar255/stellar_smart_terminal/releases/download/v1.36.64/Stellar-Terminal-Android-v0.2.7-preview.apk) · Android 8+, Simplified Chinese · [Switching from a debug build](docs/releases/v1.36.64.md)
+
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
 [v1.36.64 release notes](docs/releases/v1.36.64.md) — Check shared devices, connection status and latency in one menu, pair by QR code, and type directly when the desktop allows input takeover.

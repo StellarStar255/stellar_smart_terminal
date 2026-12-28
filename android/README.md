@@ -2,6 +2,8 @@
 
 Android 8.0+ 原生试用版 0.2.7，使用 Smart Terminal 现有的手机共享服务。当前界面为简体中文。
 
+**[下载 Android 0.2.7 预览版 APK](https://github.com/StellarStar255/stellar_smart_terminal/releases/download/v1.36.64/Stellar-Terminal-Android-v0.2.7-preview.apk)**，适用于 Android 8.0 及以上手机和平板，界面为简体中文。自行编译的调试版签名不同，无法直接覆盖。卸载会清除本机配对和设置，请在能用电脑重新扫码时再切换。
+
 ## 屏幕旋转
 
 点首页或终端右上角的「旋转」或「已锁」（宽屏首页显示「屏幕旋转」），可选择跟随系统、锁定横屏或锁定竖屏。默认跟随系统。选择会保留到下次启动，也适用于扫码和阅读。只影响本应用，分屏或浮窗时方向可能由系统决定。

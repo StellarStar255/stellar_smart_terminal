@@ -8,6 +8,8 @@
 
 **[下载 macOS、Windows 或 Linux 版](https://github.com/StellarStar255/stellar_smart_terminal/releases/latest)**
 
+[下载 Android 0.2.7 预览版 APK](https://github.com/StellarStar255/stellar_smart_terminal/releases/download/v1.36.64/Stellar-Terminal-Android-v0.2.7-preview.apk) · Android 8.0 及以上 · [从调试版切换须知](docs/releases/v1.36.64.md)
+
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
 [v1.36.64 更新说明](docs/releases/v1.36.64.md) — 在一个菜单中查看共享设备、连接状态和延迟，扫码添加新设备。电脑允许接管时，手机可直接输入。
