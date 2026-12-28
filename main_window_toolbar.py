@@ -1009,9 +1009,8 @@ class ToolbarMixin:
         self.llm_config_btn.setIconSize(QSize(20, 20))
         self.llm_config_btn.setObjectName("llmConfigBtn")
         self.llm_config_btn.setToolTip(t("toolbar.llm_config_tooltip"))
-        # 图标按钮不吃全局 QPushButton 的文字 padding，跟随布局会比同行的
-        # 下拉框/齿轮高一截 —— 与齿轮按钮(32px)取齐，宽度略放到 40
-        self.llm_config_btn.setFixedSize(40, 32)
+        # 初始高度与默认字号的下拉框对齐，布局完成后跟随实际框高。
+        self.llm_config_btn.setFixedSize(40, 28)
         self.llm_config_btn.setStyleSheet("""
             QPushButton {
                 background-color: #7c3aed;
@@ -1037,6 +1036,7 @@ class ToolbarMixin:
 
         # 用下拉框（CenteredComboBox）代替 SpinBox：Auto(0) + 8–32pt
         self.gui_font_spin = CenteredComboBox()
+        self.gui_font_spin.installEventFilter(self)
         self.gui_font_spin.setToolTip(t("toolbar.gui_font_tooltip"))
         self.gui_font_spin.setFixedWidth(90)
         self.gui_font_spin.setMinimumPopupWidth(90)

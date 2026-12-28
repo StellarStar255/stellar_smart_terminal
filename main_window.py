@@ -4037,6 +4037,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
     def eventFilter(self, obj, event):
         """事件过滤器 - 监听终端焦点变化"""
+        if obj is getattr(self, 'gui_font_spin', None) and event.type() == QEvent.Type.Resize:
+            self.llm_config_btn.setFixedHeight(event.size().height())
         if obj is getattr(self, 'dir_toolbar', None) and event.type() in (
                 QEvent.Type.Resize, QEvent.Type.LayoutRequest, QEvent.Type.Show):
             self._fit_directory_input()
