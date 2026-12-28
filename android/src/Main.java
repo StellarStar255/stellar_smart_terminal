@@ -35,9 +35,10 @@ public final class Main extends Activity implements Link.Events {
   private TerminalScroll scroll;
   private EditText draft;
   private LiveInput live;
-  private TextView photo;
+  private TextView photo, more;
+  private Dialog panePicker, imagePreview;
   private Link pickerLink;
-  private String pickerKey;
+  private String pickerKey, pickerTarget;
   private Photo selected;
   private boolean preparing;
   private boolean savedLink;
@@ -185,6 +186,8 @@ public final class Main extends Activity implements Link.Events {
   }
 
   private void home(String message) {
+    if (panePicker != null) panePicker.dismiss();
+    if (imagePreview != null) imagePreview.dismiss();
     if (reader != null) {
       reader.dismiss();
       reader = null;
@@ -348,10 +351,16 @@ public final class Main extends Activity implements Link.Events {
 
   protected void onActivityResult(int request, int result, Intent data) {
     super.onActivityResult(request, result, data);
-    if (request == 3 && result == RESULT_OK && data != null && data.getData() != null) {
+    if (request == 3) {
       final Link original = pickerLink;
       final String key = pickerKey;
-      if (original == null || link != original || !draftKey.equals(key)) return;
+      final String pane = pickerTarget;
+      pickerLink = null;
+      if (result != RESULT_OK || data == null || data.getData() == null) return;
+      if (!canAttach(original, key, pane)) {
+        notice("终端状态已变化，未发送图片");
+        return;
+      }
       preparing = true;
       refresh();
       worker.execute(
@@ -366,24 +375,10 @@ public final class Main extends Activity implements Link.Events {
                 () -> {
                   if (link != original) return;
                   preparing = false;
-                  if (!draftKey.equals(key)
-                      || !writable
-                      || !frame.optBoolean("images")
-                      || pending != null) {
-                    notice("终端状态已变化，未粘贴图片");
-                    refresh();
-                    return;
-                  }
-                  if (item == null) {
-                    notice("无法读取图片");
-                    refresh();
-                    return;
-                  }
-                  pending = json("image", true);
-                  selected = item;
-                  timer.postDelayed(timeout, 30000);
-                  if (!link.image(target, item.data)) home("图片未发送");
-                  else refresh();
+                  refresh();
+                  if (!canAttach(original, key, pane)) notice("终端状态已变化，未发送图片");
+                  else if (item == null) notice("无法读取图片，请换一张重试");
+                  else previewPhoto(item, original, key, pane);
                 });
           });
     }
@@ -483,6 +478,7 @@ public final class Main extends Activity implements Link.Events {
     }
     String next = Screen.program(data, changed ? "shell" : program);
     if (changed || !program.equals(next)) {
+      if (imagePreview != null) imagePreview.dismiss();
       if (pending != null) {
         home("终端已变化");
         return;
@@ -610,7 +606,8 @@ public final class Main extends Activity implements Link.Events {
         row.setSelected(current);
         name.setTextColor(current ? GOLD : TEXT);
       }
-      if (!pane.optString("name").contentEquals(name.getText())) name.setText(pane.optString("name"));
+      if (!pane.optString("name").contentEquals(name.getText()))
+        name.setText(pane.optString("name"));
       String project = pane.optString("project");
       String activity = pane.optString("state");
       String state =
@@ -804,9 +801,12 @@ public final class Main extends Activity implements Link.Events {
     HorizontalScrollView strip = new HorizontalScrollView(this);
     strip.setHorizontalScrollBarEnabled(false);
     shortcuts = box(false, PANEL, 0);
-    photo = button("更多", false, this::tools);
+    photo = button("图片", false, this::pickPhoto);
     shortcuts.addView(photo);
-    photo.setContentDescription("更多输入方式");
+    photo.setContentDescription("发送图片");
+    more = button("更多", false, this::tools);
+    more.setContentDescription("更多输入方式");
+    shortcuts.addView(more);
     ownership = button("", false, this::ownership);
     controls.addView(ownership);
     String[] names = {"Esc", "Tab", "←", "↑", "↓", "→", "⌫", "↵", "Ctrl+C"};
@@ -926,7 +926,7 @@ public final class Main extends Activity implements Link.Events {
     draft.setVisibility(chat ? View.VISIBLE : View.GONE);
     live.setVisibility(chat ? View.GONE : View.VISIBLE);
     boolean locked = preparing || (pending != null && pending.has("image"));
-    draft.setEnabled(!submitting && writable);
+    draft.setEnabled(!submitting && writable && !locked);
     live.setEnabled(writable && !locked);
     paste.setEnabled(!locked && !submitting);
     send.setEnabled(!locked && !submitting);
@@ -934,11 +934,17 @@ public final class Main extends Activity implements Link.Events {
     send.setVisibility(chat ? View.VISIBLE : View.GONE);
     paste.setVisibility(chat ? View.VISIBLE : View.GONE);
     send.setText(submitting ? "发送中" : "发送");
-    photo.setText(locked ? "…" : selected != null ? "图片" : "更多");
-    photo.setVisibility(busy ? View.GONE : View.VISIBLE);
-    ownership.setText("核对后接管输入");
+    photo.setText(preparing ? "读取中" : locked ? "发送中" : "图片");
+    photo.setVisibility(writable && frame.optBoolean("images") ? View.VISIBLE : View.GONE);
+    photo.setEnabled(!locked && !submitting && pending == null);
+    ownership.setText(pending != null && pending.has("inputAction") ? "正在接管…" : "接管输入");
+    ownership.setEnabled(pending == null && !preparing);
     ownership.setVisibility(
-        busy && !frame.optString("inputRevision").isEmpty() ? View.VISIBLE : View.GONE);
+        busy
+                && "take".equals(frame.optString("inputAction"))
+                && !frame.optString("inputRevision").isEmpty()
+            ? View.VISIBLE
+            : View.GONE);
     for (int i = 1; i < shortcuts.getChildCount(); i++)
       shortcuts.getChildAt(i).setVisibility(writable ? View.VISIBLE : View.GONE);
   }
@@ -953,34 +959,135 @@ public final class Main extends Activity implements Link.Events {
       notice("暂无共享终端");
       return;
     }
-    ArrayList<String> rows = new ArrayList<>(), ids = new ArrayList<>();
-    for (JSONObject item : paneOrder.sorted(panes)) {
-      String id = item.optString("id"), project = item.optString("project");
-      ids.add(id);
-      String state =
-          id.equals(target)
-              ? "✓  "
-              : "waiting".equals(item.optString("state"))
-                  ? "🟡 待操作  "
-                  : "1".equals(item.optString("unread")) ? "🟢 新输出  " : "";
-      rows.add(state + item.optString("name") + (project.isEmpty() ? "" : "\n" + project));
-    }
     Link origin = link;
-    new AlertDialog.Builder(this)
-        .setTitle("共享终端")
-        .setItems(
-            rows.toArray(new String[0]),
-            (d, i) -> {
-              if (origin == link) selectPane(ids.get(i));
-            })
-        .show();
+    panePicker =
+        new PanePicker(
+            this,
+            paneOrder.sorted(panes),
+            target,
+            id -> {
+              if (origin == link) selectPane(id);
+            });
+    panePicker.setOnDismissListener(
+        d -> {
+          if (panePicker == d) panePicker = null;
+        });
+    panePicker.show();
+  }
+
+  private boolean canAttach(Link original, String key, String pane) {
+    return original != null
+        && link == original
+        && draftKey.equals(key)
+        && target.equals(pane)
+        && writable
+        && !preparing
+        && !submitting
+        && pending == null
+        && frame != null
+        && frame.optBoolean("images");
+  }
+
+  private void pickPhoto() {
+    if (!canAttach(link, draftKey, target)) return;
+    pickerLink = link;
+    pickerKey = draftKey;
+    pickerTarget = target;
+    try {
+      startActivityForResult(
+          new Intent(Intent.ACTION_OPEN_DOCUMENT)
+              .addCategory(Intent.CATEGORY_OPENABLE)
+              .setType("image/*"),
+          3);
+    } catch (ActivityNotFoundException e) {
+      pickerLink = null;
+      notice("未找到系统图片选择器");
+    }
+  }
+
+  private void previewPhoto(Photo item, Link original, String key, String pane) {
+    ImageView view = new ImageView(this);
+    view.setImageBitmap(item.preview);
+    view.setAdjustViewBounds(true);
+    view.setMaxHeight(getResources().getDisplayMetrics().heightPixels / 3);
+    view.setScaleType(ImageView.ScaleType.FIT_CENTER);
+    view.setContentDescription("图片预览");
+    LinearLayout body = box(true, PANEL, 16);
+    TextView heading = label(title.getText().toString(), 17, TEXT);
+    heading.setMaxLines(2);
+    heading.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+    body.addView(heading);
+    view.setPadding(0, dp(12), 0, dp(12));
+    body.addView(view, -1, -2);
+    boolean withDraft = chat && draft.length() > 0;
+    String hint = chat ? (withDraft ? "发送时将附上当前草稿并回车" : "发送会提交当前输入行") : "粘贴到当前终端，不回车";
+    body.addView(label(hint, 14, MUTED));
+    ScrollView page = new ScrollView(this);
+    page.addView(body);
+    Dialog dialog = new Dialog(this);
+    dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+    LinearLayout actions = box(false, PANEL, 0);
+    actions.setPadding(0, dp(12), 0, 0);
+    actions.addView(button("取消", false, dialog::dismiss));
+    if (chat)
+      actions.addView(
+          button(
+              "只粘贴",
+              false,
+              () -> {
+                dialog.dismiss();
+                sendPhoto(item, original, key, pane, false);
+              }));
+    boolean enter = chat;
+    actions.addView(
+        button(
+            enter ? "发送并回车" : "粘贴图片",
+            true,
+            () -> {
+              dialog.dismiss();
+              sendPhoto(item, original, key, pane, enter);
+            }),
+        flex(false));
+    body.addView(actions);
+    round(body, PANEL);
+    dialog.setContentView(page);
+    dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
+    dialog.setCanceledOnTouchOutside(true);
+    imagePreview = dialog;
+    dialog.show();
+    dialog
+        .getWindow()
+        .setLayout(dp(Math.min(480, getResources().getConfiguration().screenWidthDp - 24)), -2);
+    imagePreview.setOnDismissListener(
+        d -> {
+          if (imagePreview == d) imagePreview = null;
+        });
+  }
+
+  private void sendPhoto(Photo item, Link original, String key, String pane, boolean enter) {
+    if (!canAttach(original, key, pane)) {
+      notice("终端状态已变化，未发送图片");
+      return;
+    }
+    if (enter
+        && draft.getText().toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length
+            > 32768) {
+      notice("消息超过 32 KB，请分段输入");
+      return;
+    }
+    scroll.cancelGesture();
+    pending = json("image", true, "enter", enter);
+    selected = item;
+    timer.postDelayed(timeout, 30000);
+    if (!link.image(pane, item.data)) home("图片未发送");
+    else refresh();
   }
 
   private void tools() {
     if (pending != null || preparing || !writable) return;
     ArrayList<String> rows = new ArrayList<>();
     if (selected != null) rows.add("查看已粘贴的图片");
-    if (frame.optBoolean("images")) rows.add("从相册粘贴到当前终端");
+    if (frame.optBoolean("images")) rows.add("发送图片");
     if ("mine".equals(frame.optString("inputState"))) rows.add("释放输入权");
     rows.add("Ctrl+C");
     rows.add("增大字号");
@@ -994,14 +1101,8 @@ public final class Main extends Activity implements Link.Events {
             (d, i) -> {
               if (link != origin || !key.equals(draftKey) || !writable || pending != null) return;
               switch (rows.get(i)) {
-                case "从相册粘贴到当前终端":
-                  pickerLink = link;
-                  pickerKey = key;
-                  startActivityForResult(
-                      new Intent(Intent.ACTION_OPEN_DOCUMENT)
-                          .addCategory(Intent.CATEGORY_OPENABLE)
-                          .setType("image/*"),
-                      3);
+                case "发送图片":
+                  pickPhoto();
                   break;
                 case "查看已粘贴的图片":
                   if (selected == null) return;
@@ -1028,20 +1129,16 @@ public final class Main extends Activity implements Link.Events {
   }
 
   private void ownership() {
-    if (!selecting.isEmpty()) return;
-    String revision = frame.optString("inputRevision"), origin = draftKey;
-    boolean take = frame.optBoolean("inputBusy");
-    Runnable action =
-        () -> {
-          if (!origin.equals(draftKey)
-              || pending != null
-              || !selecting.isEmpty()
-              || frame == null
-              || !revision.equals(frame.optString("inputRevision"))) return;
-          transmit(json("inputAction", take ? "take" : "release", "revision", revision));
-        };
-    if (take) confirm("核对电脑端未完成的内容后，接管当前输入？", action);
-    else action.run();
+    if (!selecting.isEmpty()
+        || pending != null
+        || preparing
+        || frame == null
+        || !frame.optBoolean("control")) return;
+    String revision = frame.optString("inputRevision");
+    String action = frame.optBoolean("inputBusy") ? "take" : "release";
+    if (revision.isEmpty() || !action.equals(frame.optString("inputAction"))) return;
+    transmit(json("inputAction", action, "revision", revision));
+    if (frame != null) refresh();
   }
 
   private final Runnable timeout = () -> home("操作超时，请重新连接");
@@ -1091,10 +1188,17 @@ public final class Main extends Activity implements Link.Events {
     timer.removeCallbacks(timeout);
     JSONObject sent = pending;
     pending = null;
+    if (sent.has("inputAction")) refresh();
     if (sent.has("image")) {
       if (!reply.optBoolean("accepted")) selected = null;
-      else notice("图片已粘贴，点「图片」查看预览");
       refresh();
+      if (reply.optBoolean("accepted")) {
+        if (sent.optBoolean("enter") && writable && chat && visible && frame.optBoolean("images")) {
+          if (draft.length() > 0) submit(true);
+          else transmit(json("key", "return"));
+        } else notice("图片已粘贴，未回车");
+        return;
+      }
     }
     if (sent.optString("key").equals("return") && reply.optBoolean("accepted")) {
       selected = null;

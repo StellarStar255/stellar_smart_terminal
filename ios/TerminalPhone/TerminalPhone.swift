@@ -2084,7 +2084,10 @@ struct Console: View {
                     case .idle: EmptyView()
                     }
                     if let action = link.inputAction {
-                        Button(action.take ? "接管输入" : "释放输入权") { changingInput = action }
+                        Button(action.take ? "接管输入" : "释放输入权") {
+                            if action.take { link.changeInput(action) }
+                            else { changingInput = action }
+                        }
                             .fixedSize().buttonStyle(.bordered).disabled(busy || !link.control)
                     }
                 }.font(.footnote).foregroundStyle(link.inputBusy ? Ink.amber : Ink.muted).padding(6)
@@ -2345,11 +2348,11 @@ struct Console: View {
             if let key = fullEditor { DraftEditor(link: link, key: key) }
         }
         .sheet(isPresented: $editingKeys) { ShortcutEditor(layout: $shortcutLayout) }
-        .alert(changingInput?.take == true ? "接管输入？" : "释放输入权？", isPresented: Binding(
+        .alert("释放输入权？", isPresented: Binding(
             get: { changingInput != nil }, set: { if !$0 { changingInput = nil } }),
             presenting: changingInput) { action in
             Button("取消", role: .cancel) {}
-            Button(action.take ? "确认接管" : "确认释放") { link.changeInput(action) }
+            Button("确认释放") { link.changeInput(action) }
         } message: { _ in
             Text(link.destinationLabel + "\n当前输入行会保留。请先核对已有文字，避免拼接或执行未完成的命令。")
         }

@@ -191,6 +191,15 @@ final class MenuTests: XCTestCase {
         }
     }
 
+    func testTakeInputOnce() {
+        let app = launch(["-TakeInput"])
+        let take = app.buttons["接管输入"].firstMatch
+        XCTAssertTrue(take.waitForExistence(timeout: 5))
+        take.tap()
+        XCTAssertTrue(app.staticTexts["本机输入中"].firstMatch.waitForExistence(timeout: 3))
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+    }
+
     func testInput() {
         let app = launch()
         app.buttons["更多输入方式"].firstMatch.tap()

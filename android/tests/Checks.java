@@ -146,6 +146,37 @@ public final class Checks extends Instrumentation {
     f.end();
   }
 
+  private void checkPicker(Activity host) {
+    List<JSONObject> panes = new ArrayList<>();
+    for (String name : new String[] {"Fir", "Apple", "Pear", "Plum", "Pine"}) {
+      panes.add(
+          Link.json(
+              "id",
+              name,
+              "name",
+              "Garden · " + name + " · 1",
+              "project",
+              name.equals("Pine") ? "Forest" : "Orchard"));
+    }
+    List<String> picked = new ArrayList<>();
+    PanePicker picker = new PanePicker(host, panes, "Apple", picked::add);
+    picker.show();
+    android.view.ViewGroup body =
+        (android.view.ViewGroup)
+            ((android.view.ViewGroup) picker.findViewById(android.R.id.content)).getChildAt(0);
+    android.widget.ListView list =
+        (android.widget.ListView) body.getChildAt(body.getChildCount() - 1);
+    android.widget.EditText search = (android.widget.EditText) body.getChildAt(1);
+    check(list.getCount() == 5, "shared terminals");
+    search.setText("absent");
+    check(list.getCount() == 0, "empty search");
+    search.setText("forest");
+    check(list.getCount() == 1, "project filter");
+    list.performItemClick(list.getAdapter().getView(0, null, list), 0, 0);
+    check(picked.equals(Collections.singletonList("Pine")), "filtered target identity");
+    check(!picker.isShowing(), "picker dismissed");
+  }
+
   private void checkBottom(android.content.Context host) {
     TextView view = new TextView(host);
     view.setLayoutParams(new LinearLayout.LayoutParams(1200, 1200));
@@ -320,6 +351,7 @@ public final class Checks extends Instrumentation {
           () -> {
             try {
               checkPanes(host);
+              checkPicker(host);
               LiveInput field = new LiveInput(host, (type, text) -> sent.add(type + " " + text));
               host.setContentView(field);
               field.requestFocus();
