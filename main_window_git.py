@@ -79,7 +79,8 @@ class GitPanelMixin:
 
         self._git_single_repo = ElidedLabel()
         git_header_layout.addWidget(self._git_single_repo, 1)
-        self._git_picker = GitRepositoryPicker()
+        self._git_picker = GitRepositoryPicker(defaults=self._git_repository_defaults)
+        self._git_picker.repository_chosen.connect(self._remember_git_repository)
         self._git_picker.choices_changed.connect(self._update_git_repository_title)
         git_header_layout.addWidget(self._git_picker, 1)
         self._git_picker.repository_selected.connect(self._activate_git_repository)
@@ -160,6 +161,23 @@ class GitPanelMixin:
         self._git_single_repo.setVisible(not show_picker)
         self._git_single_repo.setText(self._git_picker.currentText() if count == 1 else '')
         self._git_single_repo.setToolTip(self._git_picker.active_root)
+
+    def _remember_git_repository(self, directory, root):
+        import app_config
+        from i18n import t
+
+        # A manually reopened folder has no window snapshot to restore.
+        def remember(config):
+            choices = config.get('git_repository_defaults')
+            if not isinstance(choices, dict):
+                choices = {}
+            choices.pop(directory, None)
+            choices[directory] = root
+            config['git_repository_defaults'] = dict(list(choices.items())[-50:])
+
+        if not app_config.update_config_with(remember, description='Git repository selection'):
+            self.statusbar.showMessage(t('status.config_save_failed'), 5000)
+        self._checkpoint_workspace()
 
     def _open_git_repository(self, path):
         if self.git_panel_visible:

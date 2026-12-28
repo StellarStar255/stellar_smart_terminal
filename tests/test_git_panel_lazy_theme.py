@@ -70,6 +70,44 @@ class TestGitPanelLazyTheme(unittest.TestCase):
         self.assertEqual(widths[0], widths[2])
         self.assertEqual(widths[1] - widths[0], 800 - 285)
 
+    def test_refresh_preserves_filtered_selection_but_cancels_changed_refs(self):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
+        from git_manager import GitBranch
+        from git_widget import GitHeaderWidget
+
+        header = GitHeaderWidget()
+        self.addCleanup(header.close)
+        selector = header.branch_combo
+        self.addCleanup(selector.hidePopup)
+        branches = [GitBranch('main', True, False), GitBranch('notes', False, False)]
+        switches = []
+        header.ref_changed.connect(lambda *ref: switches.append(ref))
+        header.update_branches(branches, 'main', ['notes'])
+        header.show()
+        QTest.qWait(40)
+        selector.showPopup()
+        QTest.keyClicks(selector._search, 'notes')
+        QTest.keyClick(selector._search, Qt.Key.Key_Down)
+        for _ in range(3):
+            header.update_branches(branches, ('local', 'main'), ['notes'])
+            self.assertEqual(selector._search.text(), 'notes')
+            self.assertEqual(selector.picker.currentIndex().data(Qt.ItemDataRole.UserRole),
+                             ('tag', 'notes'))
+        QTest.keyClick(selector._search, Qt.Key.Key_Return)
+        self.assertEqual(switches, [('tag', 'notes')])
+        self.assertEqual(selector.currentText(), 'main')
+
+        selector.showPopup()
+        QTest.keyClicks(selector._search, 'notes')
+        header.update_branches(branches[:1], 'main', ['notes'])
+        self.assertFalse(selector.picker.isVisible())
+        self.assertEqual(switches, [('tag', 'notes')])
+        selector.showPopup()
+        header.update_branches([], ('unknown', ''))
+        self.assertFalse(selector.picker.isVisible())
+        self.assertEqual(selector.count(), 0)
+
     def test_branch_combo_filter_handles_qt_events_without_python_popup_attributes(self):
         from PyQt6.QtCore import QEvent, QTimerEvent, Qt
         from PyQt6.QtGui import QKeyEvent

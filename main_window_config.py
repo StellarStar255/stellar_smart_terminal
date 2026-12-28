@@ -63,6 +63,7 @@ class ConfigMixin:
         self._dir_history_readded = set()  # 拉黑后又被用户显式选回的路径（保存时据此解除拉黑）
         self.last_working_dir = None  # 上次使用的工作目录
         self.toolbar_config = None  # 工具栏配置
+        self._git_repository_defaults = {}
         self.llm_configs = []  # LLM API 配置列表
         self.default_llm_config = 0  # 默认 LLM 配置索引
         self._ai_completion_enabled = False  # AI 行内补全开关（默认关闭）
@@ -108,6 +109,7 @@ class ConfigMixin:
             shutil.copy2(old_config, self.CONFIG_FILE)
         try:
             config = app_config.read_config()
+            self._git_repository_defaults = config.get('git_repository_defaults', {})
             dock_mode = config.get('navigator_dock_mode', 'embed')
             host_class(self)._navigator_dock_mode = 'float' if dock_mode == 'float' else 'embed'
             if config:

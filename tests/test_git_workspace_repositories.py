@@ -381,6 +381,61 @@ def test_single_root_title_becomes_a_picker_after_refresh(window, tmp_path):
     until(lambda: window.git_panel.header.branch_combo.currentText() == 'revision')
 
 
+def test_repository_choice_survives_restart_and_missing_child(window, app, tmp_path):
+    import app_config
+    from main_window import MainWindow
+
+    parent = tmp_path.resolve() / 'gallery'
+    child = parent / 'prints'
+    init_repo(parent)
+    init_repo(child)
+    git(child, 'checkout', '-b', 'layout')
+    window.working_dir_combo.setCurrentText(str(parent))
+    window._apply_working_dir()
+    window._toggle_git_panel()
+    until(lambda: window._git_picker.count() == 2)
+    parent_choices = window._git_picker.saved_choices()
+    choose(window._git_picker, child)
+    window._write_workspace_snapshot()
+    entries = app_config.read_config()['workspace_snapshot']['windows']
+    entry = next(e for e in entries if e['window_id'] == window._workspace_id)
+    # A fresh window uses the folder preference, but restoring the other
+    # window for the same directory must keep its original parent selection.
+    other = GitRepositoryPicker(defaults=app_config.read_config()['git_repository_defaults'])
+    try:
+        other.set_workspace(str(parent))
+        assert other.currentData() == str(child)
+        other.restore_choices(parent_choices)
+        assert other.currentData() == str(parent)
+    finally:
+        other.cancel_scan()
+        other.deleteLater()
+    choose(window._git_picker, parent)
+    for missing in (False, True):
+        if missing:
+            child.rename(tmp_path / 'moved')
+        fresh = MainWindow()
+        try:
+            fresh.show()
+            fresh._apply_restored_window_state(entry)
+            picker = fresh._git_picker
+            if missing:
+                until(lambda: picker.count() == 1)
+                assert picker.active_root == ''
+                assert fresh.git_panel.git_manager._repo_path is None
+                choose(picker, parent)
+                assert picker.active_root == str(parent)
+            else:
+                until(lambda: picker.count() == 2)
+                assert picker.active_root == str(child)
+                until(lambda: fresh.git_panel.header.branch_combo.currentText() == 'layout')
+        finally:
+            fresh._force_closing = True
+            app.sendEvent(fresh, QCloseEvent())
+            fresh.deleteLater()
+            app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
 def test_scan_arriving_while_popup_is_open_keeps_clicked_repository(app, tmp_path):
     base = tmp_path.resolve()
     first, last, added = (base / name for name in ('east', 'west', 'central'))

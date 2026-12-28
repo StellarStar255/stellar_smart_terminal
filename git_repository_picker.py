@@ -53,10 +53,12 @@ class _RepositoryScan(QRunnable):
 class GitRepositoryPicker(QuietPopupComboBox):
     choices_changed = pyqtSignal()
     repository_selected = pyqtSignal(str)
+    repository_chosen = pyqtSignal(str, str)
     scan_finished = pyqtSignal(object, list)
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, defaults=None):
         super().__init__(parent)
+        self._defaults = defaults if isinstance(defaults, dict) else {}
         self.workspace = ''
         self.active_root = ''
         self._enclosing = ''
@@ -76,6 +78,28 @@ class GitRepositoryPicker(QuietPopupComboBox):
         self.setPlaceholderText(t('git.select_repository'))
         self.setToolTip(self.active_root or self.placeholderText())
 
+    def saved_choices(self):
+        # Another window may change the default while this one keeps the parent.
+        choices = self._choices.copy()
+        if self.workspace and self.active_root:
+            choices[self.workspace] = self.active_root
+        return choices
+
+    def restore_choices(self, choices):
+        if not isinstance(choices, dict):
+            return
+        for directory, root in choices.items():
+            if (isinstance(directory, str) and os.path.isabs(directory) and '\0' not in directory
+                    and isinstance(root, str) and (not root or os.path.isabs(root)) and '\0' not in root):
+                self._choices[directory] = root
+        # The startup window can already be displaying the restored directory.
+        if self.workspace in self._choices and self.active_root != self._choices[self.workspace]:
+            self.set_workspace(self.workspace, rescan=True)
+
+    def _remember(self, root):
+        self._choices[self.workspace] = root
+        self.repository_chosen.emit(self.workspace, root)
+
     def set_workspace(self, path, *, selected=None, rescan=False):
         workspace = os.path.realpath(path)
         changed = workspace != self.workspace
@@ -85,14 +109,18 @@ class GitRepositoryPicker(QuietPopupComboBox):
             self._roots.clear()
         self.workspace = workspace
         self._enclosing = enclosing_worktree(workspace)[0] or ''
+        if not selected and workspace not in self._choices:
+            saved = self._defaults.get(workspace)
+            if isinstance(saved, str) and os.path.isabs(saved) and '\0' not in saved:
+                self._choices[workspace] = saved
         default = self.active_root if not changed and self.active_root else self._enclosing
         root = os.path.realpath(selected) if selected else self._choices.get(workspace, default)
-        if root and not worktree_git_dir(root):
+        if root and (not worktree_git_dir(root) or os.path.realpath(root) != root):
             self._roots.discard(root)
             # Keep actions unavailable until the user explicitly chooses another root.
             root = self._choices[workspace] = ''
         elif selected:
-            self._choices[workspace] = root
+            self._remember(root)
             self._opened.setdefault(workspace, set()).add(root)
         self._display(root, refresh=True)
         if changed or rescan:
@@ -145,7 +173,7 @@ class GitRepositoryPicker(QuietPopupComboBox):
     def _on_activated(self, index):
         path = self.itemData(index)
         if path and worktree_git_dir(path):
-            self._choices[self.workspace] = path
+            self._remember(path)
             if path != self.active_root:
                 self.active_root = path
                 self.setToolTip(path)

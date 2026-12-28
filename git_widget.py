@@ -2687,6 +2687,7 @@ class GitHeaderWidget(QFrame):
 
         # 分支选择器
         self._head_ref = ('unknown', '')
+        self._branch_snapshot = None
         self.branch_combo = _BranchComboBox()
         self.branch_combo.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect)
         self.branch_combo.setToolTip(t("git.switch_branch"))
@@ -2749,6 +2750,13 @@ class GitHeaderWidget(QFrame):
         tags = tags or []
         if isinstance(head_ref, str):
             head_ref = ('local', head_ref)
+        # Rebuilding the model clears the filtered keyboard selection. If refs
+        # actually moved, dismiss the picker before a row can change its meaning.
+        snapshot = (head_ref, tuple((b.name, b.is_remote) for b in branches), tuple(tags))
+        if snapshot == self._branch_snapshot:
+            return
+        if self.branch_combo.picker.isVisible():
+            self.branch_combo.hidePopup()
         self._head_ref = head_ref
         head_kind, head_name = head_ref
 
@@ -2792,6 +2800,7 @@ class GitHeaderWidget(QFrame):
                 break
 
         self.branch_combo.blockSignals(False)
+        self._branch_snapshot = snapshot
 
     def _ref_text(self, kind, name):
         if kind == 'detached' or (kind == 'tag' and (kind, name) == self._head_ref):

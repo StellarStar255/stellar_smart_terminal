@@ -5930,6 +5930,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 'output_marker_enabled': w.window_output_marker_enabled,
                 'show_recent_local_commands': w._show_recent_local_commands,
                 'quick_command_search': dict(w._quick_command_search),
+                'git_repository_choices': w._git_picker.saved_choices(),
                 'preset_name': w.preset_combo.currentText(),
                 'cwd': getattr(w, '_window_cwd', '') or '',
                 'geometry': [geo.x(), geo.y(), geo.width(), geo.height()],
@@ -6128,6 +6129,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         window_id = entry.get('window_id')
         if isinstance(window_id, str) and window_id:
             self._workspace_id = window_id
+        self._git_picker.restore_choices(entry.get('git_repository_choices'))
         # Preset 是全局默认值；旧快照中的窗口级选项不能覆盖当前全局选择。
         cwd = entry.get('cwd') or ''
         if cwd and os.path.isdir(cwd) and cwd != self._window_cwd:
