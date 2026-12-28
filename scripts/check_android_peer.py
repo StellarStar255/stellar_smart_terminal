@@ -65,6 +65,20 @@ def main(folder):
         socket.sendTextMessage(json.dumps({"accepted": valid}))
 
     dialog.receive_image = receive_image
+    if (folder / "handoff").exists():
+        for pane in panes:
+            pane._phone_input = mobile.InputTurn(pane._backend, None, True, protected_until=0)
+        change = dialog.change_input_owner
+
+        def record_claim(term, message):
+            if (folder / "stale").exists():
+                term._phone_input = mobile.InputTurn(term._backend, None, True, protected_until=0)
+            accepted = change(term, message)
+            with (folder / "claims").open("a") as log:
+                print(panes.index(term), message["inputAction"], accepted, file=log)
+            return accepted
+
+        dialog.change_input_owner = record_claim
     dialog.show()
     dialog.listen()
     assert dialog.server.serverAddress().isLoopback()

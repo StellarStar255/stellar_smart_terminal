@@ -52,6 +52,8 @@ public final class Main extends Activity implements Link.Events {
   private final java.util.concurrent.ExecutorService worker =
       java.util.concurrent.Executors.newSingleThreadExecutor();
   private JSONObject frame, pending;
+  private Runnable afterClaim;
+  private boolean needsClaim, claimingImage;
   private String target = "", session = "", program = "", selecting = "", draftKey = "";
   private boolean chat, writable, submitting, execute, visible;
 
@@ -203,6 +205,8 @@ public final class Main extends Activity implements Link.Events {
     link = null;
     if (scroll != null) scroll.bind(null, false);
     frame = pending = null;
+    afterClaim = null;
+    needsClaim = claimingImage = false;
     draft = null;
     queue.clear();
     writable = submitting = false;
@@ -499,12 +503,23 @@ public final class Main extends Activity implements Link.Events {
       selecting = "";
       timer.removeCallbacks(timeout);
     }
+    needsClaim =
+        data.optBoolean("inputBusy")
+            && "take".equals(data.optString("inputAction"))
+            && !data.optString("inputRevision").isEmpty();
     boolean allowed =
         data.optBoolean("control")
-            && !data.optBoolean("inputBusy")
+            && (!data.optBoolean("inputBusy") || needsClaim)
             && !data.optBoolean("waiting")
             && !id.isEmpty()
             && selecting.isEmpty();
+    if (afterClaim != null
+        && (!allowed
+            || !needsClaim
+            || !pending.optString("revision").equals(data.optString("inputRevision")))) {
+      afterClaim = null;
+      queue.clear();
+    }
     if (!allowed && pending != null && !submitting) queue.clear();
     if (writable && !allowed) live.resetInput();
     writable = allowed;
@@ -807,7 +822,8 @@ public final class Main extends Activity implements Link.Events {
     more = button("更多", false, this::tools);
     more.setContentDescription("更多输入方式");
     shortcuts.addView(more);
-    ownership = button("", false, this::ownership);
+    ownership = label("其他设备正在输入，请稍候", 14, MUTED);
+    ownership.setPadding(dp(10), dp(12), dp(10), dp(12));
     controls.addView(ownership);
     String[] names = {"Esc", "Tab", "←", "↑", "↓", "→", "⌫", "↵", "Ctrl+C"};
     String[] keys = {
@@ -911,7 +927,7 @@ public final class Main extends Activity implements Link.Events {
   }
 
   private void refresh() {
-    scroll.bind(frame, writable && !preparing && !submitting);
+    scroll.bind(frame, writable && !needsClaim && !preparing && !submitting);
     // A selection temporarily revokes input, not the current pane's layout.
     // Keep its footer in place until the destination's permissions arrive.
     if (!selecting.isEmpty()) {
@@ -919,13 +935,13 @@ public final class Main extends Activity implements Link.Events {
       live.setEnabled(false);
       return;
     }
-    boolean busy = frame.optBoolean("inputBusy") && frame.optBoolean("control");
+    boolean busy = !writable && frame.optBoolean("inputBusy") && frame.optBoolean("control");
     controls.setVisibility(writable || busy ? View.VISIBLE : View.GONE);
     controls.getChildAt(0).setVisibility(writable ? View.VISIBLE : View.GONE);
     mode.setText(chat ? "对话 ▾" : "实时 ▾");
     draft.setVisibility(chat ? View.VISIBLE : View.GONE);
     live.setVisibility(chat ? View.GONE : View.VISIBLE);
-    boolean locked = preparing || (pending != null && pending.has("image"));
+    boolean locked = preparing || claimingImage || (pending != null && pending.has("image"));
     draft.setEnabled(!submitting && writable && !locked);
     live.setEnabled(writable && !locked);
     paste.setEnabled(!locked && !submitting);
@@ -937,14 +953,7 @@ public final class Main extends Activity implements Link.Events {
     photo.setText(preparing ? "读取中" : locked ? "发送中" : "图片");
     photo.setVisibility(writable && frame.optBoolean("images") ? View.VISIBLE : View.GONE);
     photo.setEnabled(!locked && !submitting && pending == null);
-    ownership.setText(pending != null && pending.has("inputAction") ? "正在接管…" : "接管输入");
-    ownership.setEnabled(pending == null && !preparing);
-    ownership.setVisibility(
-        busy
-                && "take".equals(frame.optString("inputAction"))
-                && !frame.optString("inputRevision").isEmpty()
-            ? View.VISIBLE
-            : View.GONE);
+    ownership.setVisibility(busy ? View.VISIBLE : View.GONE);
     for (int i = 1; i < shortcuts.getChildCount(); i++)
       shortcuts.getChildAt(i).setVisibility(writable ? View.VISIBLE : View.GONE);
   }
@@ -1075,6 +1084,11 @@ public final class Main extends Activity implements Link.Events {
       notice("消息超过 32 KB，请分段输入");
       return;
     }
+    if (needsClaim) {
+      claimingImage = true;
+      claimInput(() -> sendPhoto(item, original, key, pane, enter));
+      return;
+    }
     scroll.cancelGesture();
     pending = json("image", true, "enter", enter);
     selected = item;
@@ -1135,15 +1149,26 @@ public final class Main extends Activity implements Link.Events {
         || frame == null
         || !frame.optBoolean("control")) return;
     String revision = frame.optString("inputRevision");
-    String action = frame.optBoolean("inputBusy") ? "take" : "release";
-    if (revision.isEmpty() || !action.equals(frame.optString("inputAction"))) return;
-    transmit(json("inputAction", action, "revision", revision));
+    if (revision.isEmpty() || !"release".equals(frame.optString("inputAction"))) return;
+    transmit(json("inputAction", "release", "revision", revision));
     if (frame != null) refresh();
   }
 
   private final Runnable timeout = () -> home("操作超时，请重新连接");
 
+  // Only a real input request can claim a released line. Keep the first
+  // operation separate from the ordinary queue until the desktop confirms.
+  private void claimInput(Runnable resume) {
+    afterClaim = resume;
+    transmit(json("inputAction", "take", "revision", frame.optString("inputRevision")));
+    if (frame != null) refresh();
+  }
+
   private void transmit(JSONObject data) {
+    if (needsClaim && !data.has("inputAction")) {
+      claimInput(() -> transmit(data));
+      return;
+    }
     try {
       data.put("target", target);
     } catch (JSONException e) {
@@ -1156,7 +1181,7 @@ public final class Main extends Activity implements Link.Events {
   }
 
   private void enqueue(String type, String value) {
-    if (preparing || (pending != null && pending.has("image"))) return;
+    if (preparing || claimingImage || (pending != null && pending.has("image"))) return;
     if (!writable || submitting || link == null || (chat && type.equals("text"))) return;
     if (type.equals("text")
         && (value.contains("\n") || value.contains("\r") || value.length() > 1024)) {
@@ -1188,6 +1213,27 @@ public final class Main extends Activity implements Link.Events {
     timer.removeCallbacks(timeout);
     JSONObject sent = pending;
     pending = null;
+    if ("take".equals(sent.optString("inputAction"))) {
+      Runnable resume = afterClaim;
+      afterClaim = null;
+      claimingImage = false;
+      if (reply.optBoolean("accepted")
+          && resume != null
+          && writable
+          && visible
+          && target.equals(sent.optString("target"))
+          && needsClaim
+          && sent.optString("revision").equals(frame.optString("inputRevision"))) {
+        needsClaim = false;
+        resume.run();
+      } else {
+        queue.clear();
+        submitting = false;
+        notice("输入状态已变化，未发送，请核对终端");
+      }
+      if (frame != null) refresh();
+      return;
+    }
     if (sent.has("inputAction")) refresh();
     if (sent.has("image")) {
       if (!reply.optBoolean("accepted")) selected = null;

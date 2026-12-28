@@ -1564,7 +1564,7 @@ struct Console: View {
         if link.switching { return "正在切换" }
         if !link.control { return "只读" }
         if link.frozen != nil { return "阅读历史画面" }
-        if link.inputBusy { return link.inputAction == nil ? "暂不可输入" : "等待接管" }
+        if link.inputBlocked { return "暂不可输入" }
         return "可输入"
     }
 
@@ -1709,7 +1709,7 @@ struct Console: View {
                     }
                     if !landscape && !typeSize.isAccessibilitySize {
                         HStack(spacing: 6) {
-                            Circle().fill(link.inputBusy ? Ink.amber : Ink.live).frame(width: 7, height: 7)
+                            Circle().fill(link.inputBlocked ? Ink.amber : Ink.live).frame(width: 7, height: 7)
                             if link.computers.count > 1, let name = link.activeName {
                                 Text(name).lineLimit(1).truncationMode(.middle)
                             }
@@ -1973,7 +1973,7 @@ struct Console: View {
                 Spacer()
                 Button("移除") { link.discardPhoto(); clearAttachments() }
                 Button("确认重发") { if let imageKey { link.sendPhotos(previews, to: imageTarget, key: imageKey) } }
-                    .buttonStyle(.bordered).disabled(imageKey == nil || imageKey != link.composerDestination || !link.acceptsPhotos || link.inputBusy || link.frozen != nil)
+                    .buttonStyle(.bordered).disabled(imageKey == nil || imageKey != link.composerDestination || !link.acceptsPhotos || link.inputBlocked || link.frozen != nil)
             } else if preparingImage {
                 ProgressView()
                 Text("正在准备图片…").font(.caption)
@@ -2009,7 +2009,7 @@ struct Console: View {
                 if voice.active {
                     Button("停止听写") { voice.stop() }.foregroundStyle(.red)
                 } else {
-                    Button("只输入") { link.submit(execute: false) }.disabled(link.draft.isEmpty || link.inputBusy || link.frozen != nil)
+                    Button("只输入") { link.submit(execute: false) }.disabled(link.draft.isEmpty || link.inputBlocked || link.frozen != nil)
                     let destination = link.composerDestination
                     let content = link.draft
                     let revision = link.draftRevision
@@ -2022,7 +2022,7 @@ struct Console: View {
                                 link.submitMenu(content, to: destination, revision: revision, execute: true, retry: retry)
                             }
                         }
-                        .disabled(content.isEmpty || link.inputBusy || link.frozen != nil)
+                        .disabled(content.isEmpty || link.inputBlocked || link.frozen != nil)
                 }
             }.disabled(link.sending)
         }
@@ -2080,17 +2080,14 @@ struct Console: View {
                                 .lineLimit(2)
                         }
                     case .available: Text(link.inputOwner + " 有未完成输入").lineLimit(2)
-                    case .released: Text("等待接管 · 已保留输入行")
+                    case .released: Text("已保留输入行，可直接输入")
                     case .idle: EmptyView()
                     }
-                    if let action = link.inputAction {
-                        Button(action.take ? "接管输入" : "释放输入权") {
-                            if action.take { link.changeInput(action) }
-                            else { changingInput = action }
-                        }
+                    if let action = link.inputAction, !action.take {
+                        Button("释放输入权") { changingInput = action }
                             .fixedSize().buttonStyle(.bordered).disabled(busy || !link.control)
                     }
-                }.font(.footnote).foregroundStyle(link.inputBusy ? Ink.amber : Ink.muted).padding(6)
+                }.font(.footnote).foregroundStyle(link.inputBlocked ? Ink.amber : Ink.muted).padding(6)
             }
             if link.slowResponse {
                 Label("网络响应较慢，请等待确认，避免重复发送", systemImage: "wifi.exclamationmark")
@@ -2130,7 +2127,7 @@ struct Console: View {
         let destination = link.target
         let origin = link.menuContext
         return TerminalReader(screen: screen, colors: link.visibleColors, cursor: link.cursor,
-                       enabled: !immersive && link.control && !link.inputBusy && !link.switching && !editingDraft && !preparingImage && imageData == nil,
+                       enabled: !immersive && link.control && !link.inputBlocked && !link.switching && !editingDraft && !preparingImage && imageData == nil,
                        typing: $typing, composing: $composing,
                        sendText: { link.type($0, to: destination) },
                        sendKey: { link.typeKey($0, to: destination) }, size: Binding(get: { textSize }, set: { textSize = $0 }), wrap: wrap, swipe: { if !immersive { swipe($0) } }, frozen: $link.frozen,
@@ -2217,7 +2214,7 @@ struct Console: View {
                         } else if previews.count > 1 {
                             Button("仅重试首张") {
                                 if let imageKey { link.sendPhotos(previews, to: imageTarget, key: imageKey, oneOnly: true) }
-                            }.disabled(busy || !link.acceptsPhotos || link.inputBusy || link.frozen != nil)
+                            }.disabled(busy || !link.acceptsPhotos || link.inputBlocked || link.frozen != nil)
                         }
                     }.font(.footnote)
                 }
@@ -2248,7 +2245,7 @@ struct Console: View {
                     if (landscape ? landscapeReplies : showReplies) && !typing {
                         ReplyBar(link: link) { editingDraft = true; draftFocused = true }.disabled(busy)
                     }
-                    keys.disabled(link.inputBusy || link.frozen != nil)
+                    keys.disabled(link.inputBlocked || link.frozen != nil)
                         .frame(maxWidth: hand == "none" ? .infinity : 286)
                         .frame(maxWidth: .infinity, alignment: hand == "left" ? .leading : .trailing)
                 }

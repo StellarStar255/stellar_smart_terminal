@@ -88,7 +88,23 @@ def peer(folder, *, stress=False, relay=False, soak=False):
         events = [(up, "earlier"), (down, "current")] * 11
         events += [(up, "earlier"), (up, "oldest"), (down, "earlier"), (down, "current")]
 
+        panes[1]._phone_input = mobile.InputTurn(panes[1]._backend, None, True, protected_until=0)
+        first_input = [b"sprout", b"m", b"aple", b"\r"]
+        change = dialog.change_input_owner
+
+        def change_before_first_claim(term, message):
+            dialog.change_input_owner = change
+            term._phone_input = mobile.InputTurn(term._backend, None, True, protected_until=0)
+            return change(term, message)
+
+        dialog.change_input_owner = change_before_first_claim
+
         def wheel(data):
+            if first_input:
+                if data != first_input.pop(0):
+                    (folder / "unexpected-write").touch()
+                    return False
+                return True
             if not events or events[0][0] != data:
                 (folder / "unexpected-write").touch()
                 return False

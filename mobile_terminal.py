@@ -2317,9 +2317,9 @@ class Pairing(QDialog):
         if turn and not turn.pending:
             return {"accepted": False, "inputBusy": True, "reason": "终端正在接收按键，请稍后重试"}
         if turn and turn.owner is DESKTOP:
-            return {"accepted": False, "inputBusy": True, "reason": "电脑已输入内容，请先核对终端并确认接管"}
+            return {"accepted": False, "inputBusy": True, "reason": "电脑正在输入，请稍后核对终端再试"}
         if turn and turn.owner is None:
-            return {"accepted": False, "inputBusy": True, "reason": "输入行已保留，请核对终端并确认接管输入"}
+            return {"accepted": False, "inputBusy": True, "reason": "输入行已保留，本次未接管，请核对终端后重试"}
         return {"accepted": False, "inputBusy": True, "reason": "另一部手机正在输入，请核对终端后再试"}
 
     def approved_connection(self, socket, key):
@@ -3299,7 +3299,7 @@ class ShareOverview(QDialog):
 
     def confirm_release(self, window, held, *, all_panes=False):
         message = label(
-            f"释放「{window.phone_name()}」在 {len(held)} 个终端的输入权？输入行会保留，手机需确认接管。",
+            f"释放「{window.phone_name()}」在 {len(held)} 个终端的输入权？输入行会保留，其他设备可继续输入。",
             f"Release input for {window.phone_name()} in {len(held)} terminal(s)? Input stays on screen. Phones must confirm takeover.")
         if not all_panes:
             message += "\n" + window.name(next(iter(held)))

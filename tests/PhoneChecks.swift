@@ -1029,6 +1029,24 @@ extension Link {
         let originKey = draftKey!
         choose(other)
         await until { self.target == other.id && !self.switching }
+        stage("stale claim leaves the draft untouched")
+        let staleAction = inputAction
+        draft = "sprout"
+        submit(execute: false)
+        await until { !self.sending && self.inputAction != staleAction }
+        precondition(draft == "sprout" && inputBusy && !error.isEmpty)
+        submit(execute: false)
+        await until { !self.sending && self.inputState == .mine && self.inputAction != nil }
+        precondition(draft.isEmpty && error.isEmpty)
+        changeInput(inputAction!)
+        await until { !self.sending && self.inputState == .released }
+        stage("first keystroke claims a released line")
+        precondition(inputBusy && !inputBlocked && !sending)
+        type("m", to: target)
+        type("aple", to: target)
+        typeKey("return", to: target)
+        await until { !self.sending && !self.inputBusy && self.inputState == .idle }
+        precondition(error.isEmpty && keystrokes.isEmpty)
         stage("alternate screen")
         precondition(canScrollApplication && self.samples.count == 1)
         readEarlier()

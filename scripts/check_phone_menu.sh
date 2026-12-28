@@ -91,9 +91,6 @@ sed -i '' '/viewport.top = frame.minY/a\
 sed -i '' '/func dragWheel(up: Bool) {/a\
         if ProcessInfo.processInfo.arguments.contains("-ShortReader") { remoteScrolling = true; screen = up ? "Earlier orchard" : "Latest orchard"; return }
 ' TerminalPhone/Link.swift
-sed -i '' '/func changeInput(_ action: InputAction) {/a\
-        if ProcessInfo.processInfo.arguments.contains("-TakeInput"), action.take, action == inputAction { inputState = .mine; inputBusy = false; inputAction = nil; return }
-' TerminalPhone/Link.swift
 # Record accepted keys without a connection, only in the gesture fixture.
 sed -i '' '/^        keystrokes.append(value)/i\
         if ProcessInfo.processInfo.arguments.contains("-CursorKeys"), let key = value["key"] { delivery += String(key.prefix(1)); return }

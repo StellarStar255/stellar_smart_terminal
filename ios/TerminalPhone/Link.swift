@@ -207,7 +207,7 @@ struct Pane: Identifiable {
         switch row["inputState"] {
         case "mine": return "本机输入中"
         case "busy": return String((row["inputOwner"] ?? "其他设备").prefix(60)) + " 操作中"
-        case "released": return "等待接管"
+        case "released": return "已保留输入行"
         default: return nil
         }
     }
@@ -526,6 +526,39 @@ final class Link: ObservableObject {
         }
     }
 
+    // Merely displaying a pane must never claim another device's input.
+    var inputBlocked: Bool {
+        inputBusy && !(inputAction?.take == true && inputAction?.target == target &&
+                       inputAction?.revision.isEmpty == false)
+    }
+    private var handoff: (origin: MenuContext, action: InputAction, resume: (Link) -> Void)?
+
+    private func claimInput(_ resume: @escaping (Link) -> Void) {
+        guard inputBusy, !inputBlocked, control, let action = inputAction, !sending,
+              !switching, frozen == nil, socket != nil else { return }
+        handoff = (menuContext, action, resume)
+        changeInput(action)
+    }
+
+    private func completeHandoff(_ accepted: Bool) {
+        guard let request = handoff else { return }
+        handoff = nil
+        sending = false
+        commandStarted = nil
+        typingTarget = nil
+        guard accepted, request.origin == menuContext, request.action == inputAction,
+              frozen == nil, control, !switching, !missingSession, !waitingForTerminal else {
+            keystrokes.removeAll()
+            error = "输入状态已变化，未发送，请核对终端"
+            return
+        }
+        inputBusy = false
+        inputState = .mine
+        inputAction = nil
+        error = ""
+        request.resume(self)
+    }
+
     func changeInput(_ action: InputAction) {
         guard frozen == nil else { return }
         guard action == inputAction, action.target == target, action.take == inputBusy,
@@ -675,7 +708,7 @@ final class Link: ObservableObject {
     }
 
     var canUseMenuKey: Bool {
-        control && !inputBusy && !sending && frozen == nil && !missingSession &&
+        control && !inputBlocked && !sending && frozen == nil && !missingSession &&
             !waitingForTerminal && panes.contains { $0.id == target && $0.state != "ended" }
     }
 
@@ -746,7 +779,7 @@ final class Link: ObservableObject {
     }
 
     func setConversationInput(_ enabled: Bool, from origin: MenuContext) -> Bool {
-        guard acceptsMenu(origin, allowed: composerContext != nil && !inputBusy && frozen == nil),
+        guard acceptsMenu(origin, allowed: composerContext != nil && !inputBlocked && frozen == nil),
               let key = composerDestination else { return false }
         let id = modeID(key)
         let changed = enabled != inputProgram.prefersConversation
@@ -2058,7 +2091,7 @@ final class Link: ObservableObject {
 
     func confirmResend(_ request: ResendRequest) {
         guard frozen == nil, request.revision == draftRevision else { return }
-        guard control, !inputBusy, !sending, !switching, request.key == composerDestination, request.destination == target,
+        guard control, !inputBlocked, !sending, !switching, request.key == composerDestination, request.destination == target,
               request.content == draft else { return }
         resendRequest = nil
         if let ticket = request.returnTicket {
@@ -3362,7 +3395,8 @@ final class Link: ObservableObject {
                     if self.uploadingPhotos && (!self.control || self.inputBusy || !self.acceptsPhotos) {
                         self.pauseAfterPhoto = true
                     }
-                    if !self.control || self.inputBusy {
+                    let claiming = self.handoff != nil && self.handoff?.action == self.inputAction
+                    if !self.control || (self.inputBusy && !claiming) {
                         self.keystrokes.removeAll()
                         self.pendingReturn?.cancel()
                     }
@@ -3371,6 +3405,11 @@ final class Link: ObservableObject {
                     }
                 }
                 if let ok = reply["accepted"] as? Bool {
+                    if self.handoff != nil {
+                        self.completeHandoff(ok)
+                        self.receive(on: ws)
+                        return
+                    }
                     if ok, let result = reply["backgroundResult"] as? String {
                         if result == "preview", let id = reply["project"] as? String,
                            let text = reply["preview"] as? String, self.allowsBackground("preview", id),
@@ -3783,9 +3822,13 @@ final class Link: ObservableObject {
     }
 
     func sendPhotos(_ images: [Data], to destination: String, key: DraftKey, oneOnly: Bool = false) {
-        guard suspension == nil, !sending, key == composerDestination, destination == target, frozen == nil, !inputBusy, acceptsPhotos,
+        guard suspension == nil, !sending, key == composerDestination, destination == target, frozen == nil, !inputBlocked, acceptsPhotos,
               target.utf8.count == 24, !images.isEmpty, images.count <= 6 else {
             error = "目标或权限已变化，请重新检查图片"
+            return
+        }
+        if inputBusy {
+            claimInput { $0.sendPhotos(images, to: destination, key: key, oneOnly: oneOnly) }
             return
         }
         if let old = batches[key] {
@@ -3862,7 +3905,7 @@ final class Link: ObservableObject {
                 error = "未发送空行。如需执行，请按回车键"
                 return
             }
-            guard draft.isEmpty, !sending, !inputBusy else {
+            guard draft.isEmpty, !sending, !inputBlocked else {
                 if pastes[key] == nil && pastes.count < 16 {
                     pastes[key] = PasteItem(title: destinationLabel, text: value)
                     error = "粘贴内容已暂存，未发送。请在原终端取回"
@@ -3882,7 +3925,7 @@ final class Link: ObservableObject {
     // Never accumulate automatic repeats behind a slow network acknowledgement.
     func cursorKey(_ key: ShortcutKey, origin: MenuContext, automatic: Bool) -> Bool {
         guard connected, control, !switching, !missingSession, !waitingForTerminal,
-              !inputBusy, frozen == nil, origin == menuContext, !target.isEmpty,
+              !inputBlocked, frozen == nil, origin == menuContext, !target.isEmpty,
               !sending || (streaming && !automatic),
               !automatic || keystrokes.isEmpty else { return false }
         typeKey(key.rawValue, to: origin.target)
@@ -3895,7 +3938,7 @@ final class Link: ObservableObject {
 
     private func enqueue(_ value: [String: String], to destination: String) {
         guard frozen == nil else { return }
-        guard control, !inputBusy, !switching, destination == target, !destination.isEmpty,
+        guard control, !inputBlocked, !switching, destination == target, !destination.isEmpty,
               !sending || typingTarget == destination else { return }
         guard keystrokes.count < 256, (value.values.first?.utf8.count ?? 0) <= 32768 else {
             keystrokes.removeAll()
@@ -3908,7 +3951,12 @@ final class Link: ObservableObject {
 
     private func flushKeystrokes() {
         guard frozen == nil else { return }
-        guard !sending, !switching, !inputBusy, control, let ws = socket, !keystrokes.isEmpty else { return }
+        guard !sending, !switching, !inputBlocked, control, let ws = socket, !keystrokes.isEmpty else { return }
+        if inputBusy {
+            typingTarget = target
+            claimInput { $0.flushKeystrokes() }
+            return
+        }
         var values = keystrokes.removeFirst()
         values["target"] = target
         typingTarget = target
@@ -3924,7 +3972,11 @@ final class Link: ObservableObject {
 
     func key(_ name: String) {
         guard frozen == nil else { return }
-        guard let ws = socket, control, !inputBusy, !sending, !switching, !target.isEmpty else { return }
+        guard let ws = socket, control, !inputBlocked, !sending, !switching, !target.isEmpty else { return }
+        if inputBusy {
+            claimInput { $0.key(name) }
+            return
+        }
         commandStarted = .now
         sending = true
         send(["key": name, "target": target], on: ws)
@@ -3973,7 +4025,7 @@ final class Link: ObservableObject {
 
     private func submit(execute: Bool, confirmed: Bool) {
         guard frozen == nil else { return }
-        guard let ws = socket, control, !inputBusy, !sending, !switching, !target.isEmpty else { return }
+        guard let ws = socket, control, !inputBlocked, !sending, !switching, !target.isEmpty else { return }
         guard !draft.isEmpty else {
             if execute { key("return") }
             return
@@ -3984,6 +4036,17 @@ final class Link: ObservableObject {
         if !confirmed, wasUncertain || draft.contains(where: { $0.isNewline }) || draft.count > 300 {
             resendRequest = ResendRequest(revision: draftRevision, key: key, destination: target, content: draft, execute: execute,
                                           returnTicket: execute && canRetryReturn ? returnRetry?.ticket : nil, uncertain: wasUncertain)
+            return
+        }
+        if inputBusy {
+            let revision = draftRevision
+            claimInput { link in
+                guard link.draftKey == key, link.draftRevision == revision else {
+                    link.error = "草稿已变化，未发送"
+                    return
+                }
+                link.submit(execute: execute, confirmed: confirmed)
+            }
             return
         }
         returnRetry = nil
@@ -4120,6 +4183,7 @@ final class Link: ObservableObject {
         let outstanding = sending && (pendingText != nil || awaitingSubmission != nil)
         markUncertain(pendingText ?? awaitingSubmission)
         resendRequest = nil
+        handoff = nil
         inputBusy = false
         inputOwner = ""
         takeIn = 0
