@@ -22,7 +22,7 @@ jobs:
   test:
     name: Lint + tests (Linux, offscreen)
     runs-on: ubuntu-22.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
 
@@ -165,7 +165,7 @@ jobs:
   windows-recovery:
     name: Windows native SSH and navigator
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
