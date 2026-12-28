@@ -2147,6 +2147,31 @@ def test_attach_result_parent_deleted_during_retry_dialog():
     assert not retries
 
 
+@pytest.mark.parametrize("retry", [True, False])
+def test_attach_result_retry_dialog_buttons(retry):
+    from PyQt6.QtCore import QTimer
+    from PyQt6.QtWidgets import QMessageBox, QWidget
+    import session_ui as ui
+    app = application()
+    parent = QWidget()
+    requests = []
+    options = []
+
+    def choose():
+        box = parent.findChild(QMessageBox)
+        if hasattr(box, "testOption"):
+            options.append(box.testOption(QMessageBox.Option.DontUseNativeDialog))
+        role = QMessageBox.ButtonRole.ActionRole if retry else QMessageBox.ButtonRole.RejectRole
+        next(button for button in box.buttons() if box.buttonRole(button) == role).click()
+
+    QTimer.singleShot(50, choose)
+    ui.batch_result(parent, 0, ["Unavailable"], 0, lambda: requests.append(True))
+    app.processEvents()
+    assert all(options)
+    assert requests == ([True] if retry else [])
+    parent.deleteLater()
+
+
 def test_attach_result_skips_closing_window(monkeypatch):
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QWidget

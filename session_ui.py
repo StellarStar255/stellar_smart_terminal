@@ -1167,6 +1167,10 @@ def batch_result(parent, count, errors, skipped, retry, *, stopping=False):
         QMessageBox.information(parent, heading(), summary)
     if errors:
         box = QMessageBox(parent)
+        # Cocoa can dereference the destroyed parent inside the native
+        # alert loop, before exec() returns to our deletion guard.
+        if hasattr(box, 'setOption'):
+            box.setOption(QMessageBox.Option.DontUseNativeDialog)
         box.setTextFormat(Qt.TextFormat.PlainText)
         box.setWindowTitle(heading())
         box.setText(summary)
