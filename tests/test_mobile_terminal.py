@@ -673,7 +673,11 @@ def test_saved_sharing_options_restore_before_connect_and_clear_on_revoke(share,
     dialog, _ = share
     owner, term = dialog.parent(), dialog.terminal
     term.get_cwd = lambda: str(tmp_path)
+    owner._window_cwd = str(tmp_path.resolve())
+    panel = SimpleNamespace(_ordered_main_windows=lambda app: [owner], _folder_aliases={}, _folder_key=lambda w: "")
+    owner._iter_navigators = lambda: [panel]
     dialog.multiple.click()
+    dialog.window_list.click()
     phone, replies = connect(dialog, {"secret": dialog.secret, "v": 2})
     wait_for(lambda: replies)
     dialog.remember.setChecked(True)
@@ -694,6 +698,7 @@ def test_saved_sharing_options_restore_before_connect_and_clear_on_revoke(share,
     phone, replies = connect(again, {"resume": token})
     wait_for(lambda: any(m.get("projects") for m in replies))
     assert replies[-1]["control"] and again.multiple.isChecked()
+    assert replies[-1]["windows"][0]["project"] == replies[-1]["projects"][0]["id"]
     again.control.click()
     again.reject()
     wait_for(lambda: phone.state() == QAbstractSocket.SocketState.UnconnectedState)
@@ -3474,3 +3479,117 @@ def test_promote_preserves_only_existing_phone_target(share, monkeypatch):
     assert dialog.targets["other"][2] is other
     assert term._phone_input is turn and turn.backend is term._backend
     assert term._phone_receipts[0] is term._backend and term._phone_receipts[1] is receipts
+
+
+@pytest.mark.parametrize("kind", ["shell", "codex"])
+def test_window_list_and_launch_in_named_window(share, tmp_path, monkeypatch, kind):
+    dialog, term, phone, frames, writes = idle_share(share)
+    owner = dialog.parent()
+    other = QMainWindow()
+    garden = (tmp_path / "Garden").resolve()
+    garden.mkdir()
+    owner._window_cwd = str(tmp_path.resolve())
+    other._window_cwd = str(garden)
+    other.tab_terminals = {}
+    other.active_terminal = None
+    other.tab_widget = SimpleNamespace(currentWidget=lambda: None, tabText=lambda i: "Spring")
+    windows = [other, owner]
+    panel = SimpleNamespace(_ordered_main_windows=lambda app: windows, _folder_aliases={},
+                            _folder_key=lambda w: w._window_cwd)
+    owner._iter_navigators = lambda: [panel]
+    child = QWidget(other)
+    child._cleaned_up = False
+    child._backend = None
+    child._screen_lock = threading.Lock()
+    child.screen = SimpleNamespace(display=["Spring"])
+    child.get_split_label = lambda: None
+    child.is_running = lambda: child._backend is not None
+    child.is_starting = lambda: False
+    other._owns_terminal = lambda item: item is child
+    launched = []
+
+    def add_tab(**kwargs):
+        other.tab_terminals[1] = [child]
+        return 1
+
+    def start(command, cwd):
+        launched.append((command, cwd))
+        child._backend = object()
+
+    other._add_new_tab = add_tab
+    child.start_process = start
+    monkeypatch.setattr("dialogs.get_terminal_shell", lambda: "sample-shell")
+    monkeypatch.setattr("local_ai_cli.executable", lambda _: "sample-cli")
+    try:
+        dialog.multiple.setChecked(True)
+        dialog.control.setChecked(True)
+        dialog.launch.setChecked(True)
+        assert not dialog.window_rows(True)
+        dialog.window_list.setChecked(True)
+        wait_for(lambda: frames[-1].get("windows"))
+        first, second = frames[-1]["windows"]
+        assert first["name"] == "Garden" and first["project"] == ""
+        assert second["project"] and first["id"] != second["id"]
+        assert all(not row["project"] for row in dialog.window_rows(False))
+        assert str(tmp_path) not in json.dumps(dialog.window_rows(False))
+        monkeypatch.setattr(mobile.QDialog, "exec", lambda self: mobile.QDialog.DialogCode.Accepted)
+        dialog.authorize_open_folders()
+        wait_for(lambda: frames[-1]["windows"][0]["project"])
+        token = frames[-1]["windows"][0]["project"]
+        request = dict(target=dialog.selected, launch=kind, project=token, window=first["id"])
+
+        def denied(**changes):
+            frames.clear()
+            phone.sendTextMessage(json.dumps(dict(request, **changes)))
+            wait_for(lambda: any(frame.get("accepted") is False for frame in frames))
+            assert not launched
+
+        denied(project=second["project"])
+        denied(window="missing")
+        windows.remove(other)
+        denied()
+        windows.append(other)
+        other._window_cwd = owner._window_cwd
+        denied()
+        other._window_cwd = str(garden)
+        dialog.window_list.setChecked(False)
+        denied()
+        dialog.window_list.setChecked(True)
+        phone.sendTextMessage(json.dumps(request))
+        wait_for(lambda: any(frame.get("created") for frame in frames))
+        assert launched == [(["sample-shell" if kind == "shell" else "sample-cli"], str(garden))]
+        assert dialog.targets[dialog.selected][0] is other
+        assert dialog.pane_info(dialog.selected)["windowID"] == first["id"]
+        assert dialog.terminal is term and not writes
+    finally:
+        dialog.reject()
+        other.deleteLater()
+
+
+def test_window_folder_alias_and_scope(share, tmp_path):
+    dialog, _ = share
+    owner = dialog.parent()
+    directory = tmp_path / "Meadow"
+    directory.mkdir()
+    alias = tmp_path / "Path"
+    try:
+        alias.symlink_to(directory, target_is_directory=True)
+    except OSError:
+        pytest.skip("Directory symlinks unavailable")
+    owner._window_cwd = str(alias)
+    panel = SimpleNamespace(_ordered_main_windows=lambda app: [owner], _folder_aliases={}, _folder_key=lambda w: "")
+    owner._iter_navigators = lambda: [panel]
+    dialog.multiple.setChecked(True)
+    dialog.window_list.setChecked(True)
+    dialog.control.setChecked(True)
+    dialog.launch.setChecked(True)
+    dialog.add_project(directory)
+    assert dialog.window_rows(True)[0]["project"]
+    dialog.terminal._working_dir = str(tmp_path)
+    dialog.same_project.setChecked(True)
+    assert not dialog.window_rows(True)
+    dialog.same_project.setChecked(False)
+    alias.unlink()
+    alias.symlink_to(tmp_path, target_is_directory=True)
+    assert dialog.open_windows(recheck=True)[0][1] == tmp_path.resolve()
+    assert not dialog.window_rows(True)[0]["project"]

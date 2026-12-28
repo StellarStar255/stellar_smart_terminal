@@ -496,6 +496,7 @@ struct Console: View {
     @State private var renamePane: (pane: Pane, origin: Link.MenuContext)?
     @State private var paneAlias = ""
     @State private var paneQuery = ""
+    @State private var windowChoice: (window: SharedWindow, origin: Link.MenuContext)?
     @AppStorage("phone.hand") private var hand = "none"
     @State private var fullEditor: DraftKey?
     @State private var filter: Link.PaneFilter = .all
@@ -953,20 +954,32 @@ struct Console: View {
         return Section {
             if !folded { ForEach(group.panes) { paneRow($0, titles: titles, group: group.title) } }
         } header: {
-            Button { link.toggleGroup(group.id, mode: grouping) } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: folded ? "chevron.right" : "chevron.down")
-                        .font(.caption.bold()).frame(width: 14).foregroundStyle(.secondary)
-                    Text(group.title).font(.subheadline.weight(.semibold))
-                        .lineLimit(1).truncationMode(.middle)
-                    Spacer(minLength: 0)
-                    Text(String(group.panes.count)).font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary).padding(.horizontal, 8).padding(.vertical, 3)
-                        .background(.quaternary, in: Capsule())
-                }.textCase(nil).foregroundStyle(.primary).contentShape(Rectangle())
+            let window = grouping == "window" ? link.sharedWindows.first { $0.id == group.id } : nil
+            HStack {
+                Button { link.toggleGroup(group.id, mode: grouping) } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: folded ? "chevron.right" : "chevron.down")
+                            .font(.caption.bold()).frame(width: 14).foregroundStyle(.secondary)
+                        Text(window?.title ?? group.title).font(.subheadline.weight(.semibold))
+                            .lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: 0)
+                        Text(String(group.panes.count)).font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary).padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(.quaternary, in: Capsule())
+                    }.textCase(nil).foregroundStyle(.primary).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(searching || !link.computers.contains { $0.pin == link.activePin })
+                if let window, !window.project.isEmpty, launchBlocker == nil {
+                    Button {
+                        windowChoice = (window, link.menuContext)
+                    } label: {
+                        Image(systemName: "plus.circle").frame(width: 44, height: 44)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("在此窗口新建终端")
+                }
             }
-            .buttonStyle(.plain)
-            .disabled(searching || !link.computers.contains { $0.pin == link.activePin })
         }
     }
 
@@ -1016,6 +1029,44 @@ struct Console: View {
         }
     }
 
+    private var inactiveWindows: [SharedWindow] {
+        guard link.projectFilter == nil, filter == .all || filter == .idle else { return [] }
+        let active = Set(link.panes.map(\.windowID))
+        let query = paneQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        return link.sharedWindows.filter {
+            !active.contains($0.id) && (query.isEmpty || $0.title.localizedStandardContains(query))
+        }
+    }
+
+    private func startInWindow(_ kind: String, _ window: SharedWindow, _ origin: Link.MenuContext) {
+        guard link.acceptsMenu(origin, allowed: launchBlocker == nil && link.sharedWindows.contains(window)),
+              link.create(kind, project: window.project, window: window) else { return }
+        choosingPane = false
+    }
+
+    private func windowRow(_ window: SharedWindow) -> some View {
+        let authorized = !window.project.isEmpty && link.projects.contains { $0.id == window.project }
+        return Button {
+            windowChoice = (window, link.menuContext)
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "macwindow").foregroundStyle(Ink.muted)
+                Text(window.title).multilineTextAlignment(.leading)
+                Spacer()
+                if link.readOnly || link.temporaryReadOnly {
+                    Text("只读").foregroundStyle(.secondary)
+                } else if !authorized {
+                    Text("待授权").foregroundStyle(.secondary)
+                } else {
+                    Image(systemName: "plus.circle").foregroundStyle(Ink.amber)
+                }
+            }.frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!authorized || launchBlocker != nil)
+        .accessibilityIdentifier("window.start." + window.id)
+    }
+
     private func paneList(_ titles: Link.PaneTitles) -> some View {
         List {
             if link.missingSession {
@@ -1054,10 +1105,22 @@ struct Console: View {
                 }
             }
             let groups = link.paneGroups(paneQuery, by: grouping, filter: filter, titles: titles)
-            if groups.isEmpty {
+            let inactive = inactiveWindows
+            if groups.isEmpty && inactive.isEmpty {
                 Text(paneQuery.isEmpty && filter == .all ? (link.projectFilter == nil ? "暂无共享终端" : "该项目暂无共享终端") : "没有匹配的终端").foregroundStyle(Ink.muted)
             }
             ForEach(groups) { group in paneSection(group, titles: titles) }
+            if !inactive.isEmpty {
+                Section {
+                    ForEach(inactive) { window in windowRow(window) }
+                } header: {
+                    Text("暂无共享终端的窗口 · \(inactive.count)")
+                } footer: {
+                    if !link.readOnly && inactive.contains(where: { $0.project.isEmpty }) {
+                        Text("在电脑「共享与权限」允许启动并授权窗口目录后，即可在对应窗口新建终端。")
+                    }
+                }
+            }
         }
     }
 
@@ -1129,6 +1192,17 @@ struct Console: View {
             .safeAreaInset(edge: .bottom, spacing: 0) { menuWarning }
             .searchable(text: $paneQuery, prompt: "搜索终端、项目或已看过的输出")
             .sheet(item: $link.backgroundPreview) { _ in backgroundPreviewSheet }
+            .confirmationDialog(windowChoice?.window.title ?? "", isPresented: Binding(
+                get: { windowChoice != nil }, set: { if !$0 { windowChoice = nil } }
+            ), titleVisibility: .visible, presenting: windowChoice) { choice in
+                Button("新建终端", systemImage: "terminal") {
+                    startInWindow("shell", choice.window, choice.origin)
+                }
+                Button("启动 Codex", systemImage: "play.circle") {
+                    startInWindow("codex", choice.window, choice.origin)
+                }
+                Button("取消", role: .cancel) {}
+            }
             .confirmationDialog(backgroundChoice?.project.name ?? "", isPresented: Binding(
                 get: { backgroundChoice != nil }, set: { if !$0 { backgroundChoice = nil } }
             ), titleVisibility: .visible, presenting: backgroundChoice) { choice in
@@ -1697,13 +1771,13 @@ struct Console: View {
                 typing = false
                 // The search field can cover the second row in a half-height sheet.
                 // Choose once on open so live pane updates never resize the sheet.
-                paneHeight = link.panes.count > 1 || !link.projects.isEmpty || typeSize.isAccessibilitySize ? .large : .medium
+                paneHeight = link.panes.count > 1 || !link.sharedWindows.isEmpty || !link.projects.isEmpty || typeSize.isAccessibilitySize ? .large : .medium
                 choosingPane = true
             } label: {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
                         Text(terminalTitle).font(.headline).lineLimit(1).truncationMode(.middle)
-                        if link.panes.count > 1 || !link.projects.isEmpty {
+                        if link.panes.count > 1 || !link.sharedWindows.isEmpty || !link.projects.isEmpty {
                             Image(systemName: "chevron.up.chevron.down").font(.caption2.bold())
                         }
                     }
@@ -2098,7 +2172,7 @@ struct Console: View {
                 if link.missingSession {
                     Text("上次的终端已结束或不再共享，请重新选择。").foregroundStyle(Ink.amber).padding()
                 }
-                if !link.panes.isEmpty {
+                if !link.panes.isEmpty || !link.sharedWindows.isEmpty {
                     Button("选择共享终端", systemImage: "rectangle.split.2x1") {
                         choosingPane = true
                     }.disabled(busy)
@@ -2545,7 +2619,7 @@ struct Console: View {
             } else if let pin = link.activePin, lastOverview != pin {
                 attentionPin = nil
                 lastOverview = pin
-                choosingPane = link.projectFilter != nil || (!link.restoredPane && (link.panes.count > 1 || !link.projects.isEmpty || link.computers.count > 1))
+                choosingPane = link.projectFilter != nil || (!link.restoredPane && (link.panes.count > 1 || !link.sharedWindows.isEmpty || !link.projects.isEmpty || link.computers.count > 1))
             }
         }
         .privacySensitive()

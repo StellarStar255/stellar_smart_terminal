@@ -184,6 +184,10 @@ extension Link {
             current = venue
             computers = [venue]
             projects = [Project(id: "studio", name: "/Samples/Studio")]
+            if ProcessInfo.processInfo.arguments.contains("-OpenWindows") {
+                updateWindows([["id":"east","name":"Concert","project":"studio"],
+                               ["id":"west","name":"Concert","project":""]])
+            }
             if ProcessInfo.processInfo.arguments.contains("-BackgroundGrant") {
                 let rights = ProcessInfo.processInfo.arguments.contains("-PreviewOnly") ? "preview" : "attach,end,extend,preview"
                 if rights == "preview" {

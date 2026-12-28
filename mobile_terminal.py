@@ -432,6 +432,11 @@ class Pairing(QDialog):
         self.multiple.toggled.connect(self.same_project.setEnabled)
         self.multiple.toggled.connect(self.change_scope)
         self.same_project.toggled.connect(lambda: self.change_scope(self.multiple.isChecked()))
+        self.window_list = QCheckBox(label("共享窗口列表（含未启动的项目名称）",
+                                            "Share window list, including inactive project names"))
+        self.window_list.setEnabled(False)
+        self.multiple.toggled.connect(self.window_list.setEnabled)
+        self.window_list.toggled.connect(self.refresh_if_active)
         self.followed = {}
         self.follow = QCheckBox(label("自动共享后续新建的本地终端", "Automatically share new local terminals"))
         self.follow_ssh = QCheckBox(label("同时共享后续新建的 SSH 连接", "Include new SSH connections"))
@@ -439,6 +444,7 @@ class Pairing(QDialog):
         self.follow.toggled.connect(self.follow_changed)
         self.follow_ssh.toggled.connect(self.follow_changed)
         self.projects = {}
+        self.window_paths = {}
         self.background_grants = {}
         self._background_busy = False
         self.background_check_at = 0.0
@@ -452,6 +458,13 @@ class Pairing(QDialog):
         self.project_picker.setAutoDefault(False)
         self.project_picker.clicked.connect(self.choose_project)
         self.project_picker.hide()
+        self.add_windows = QPushButton(label("授权当前窗口目录…", "Authorize open folders…"))
+        self.add_windows.setAutoDefault(False)
+        self.add_windows.clicked.connect(self.authorize_open_folders)
+        self.add_windows.hide()
+        self.add_windows.setEnabled(False)
+        self.multiple.toggled.connect(lambda on: self.add_windows.setEnabled(on and self.window_list.isChecked()))
+        self.window_list.toggled.connect(lambda on: self.add_windows.setEnabled(on and self.multiple.isChecked()))
         self.saved_projects = None
         self.project_names = QComboBox()
         self.project_names.setMaximumWidth(460)
@@ -597,10 +610,10 @@ class Pairing(QDialog):
         except (OSError, ValueError, KeyError, TypeError):
             pass
         self.host.textActivated.connect(self.remember_address)
-        for option in (self.multiple, self.control, self.launch, self.follow, self.follow_ssh, self.scrollback, self.same_project):
+        for option in (self.multiple, self.control, self.launch, self.follow, self.follow_ssh, self.scrollback, self.same_project, self.window_list):
             option.toggled.connect(self.save_settings)
         self.expiry_prompt = None
-        for option in (self.control, self.launch, self.multiple, self.follow, self.follow_ssh, self.scrollback, self.same_project):
+        for option in (self.control, self.launch, self.multiple, self.follow, self.follow_ssh, self.scrollback, self.same_project, self.window_list):
             option.toggled.connect(self.publish_state)
             option.toggled.connect(self.log_permissions)
         self.nickname.editingFinished.connect(self.publish_state)
@@ -681,12 +694,13 @@ class Pairing(QDialog):
         self.update_startup_note()
         connection.addStretch()
         permissions = page(label("共享与权限", "Permissions"))
-        for widget in (self.target_label, self.multiple, self.same_project, self.follow, self.follow_ssh, self.scrollback, self.control, self.launch, self.project_names, self.background_button):
+        for widget in (self.target_label, self.multiple, self.same_project, self.window_list, self.follow, self.follow_ssh, self.scrollback, self.control, self.launch, self.project_names, self.background_button):
             permissions.addWidget(widget)
         folders = QHBoxLayout()
         folders.addWidget(self.project_picker)
         folders.addWidget(self.remove_folder)
         permissions.addLayout(folders)
+        permissions.addWidget(self.add_windows)
         permissions.addStretch()
         devices = page(label("手机管理", "Phones"))
         devices.addWidget(QLabel(label("当前手机备注", "Current phone name")))
@@ -851,6 +865,7 @@ class Pairing(QDialog):
         self.follow_ssh.setChecked(self.follow.isChecked() and record.get("follow_ssh") is True)
         self.same_project.setChecked(record.get("same_project") is True)
         self.multiple.setChecked(saved.get("multiple") is True)
+        self.window_list.setChecked(record.get("window_list") is True)
         self.control.setEnabled(True)
         self.control.setChecked(saved.get("control") is True)
         self.launch.setChecked(self.control.isChecked() and saved.get("launch") is True)
@@ -868,7 +883,7 @@ class Pairing(QDialog):
             options = self.settings()
             name = self.nickname.text().strip()
             updated = {"name": name, "settings": options, "duration": self.duration.currentData(), "autostart": self.autostart.isChecked(),
-                       "same_project": self.same_project.isChecked(),
+                       "same_project": self.same_project.isChecked(), "window_list": self.window_list.isChecked(),
                        "scrollback": self.scrollback.isChecked(), "follow": self.follow.isChecked(), "follow_ssh": self.follow_ssh.isChecked()}
             if self.saved_projects is not None:
                 updated["projects"] = list(map(str, self.saved_projects))
@@ -967,10 +982,14 @@ class Pairing(QDialog):
             names.update((w.input_owner, w.phone_name()[:60]) for w in sharing_windows())
         return names.get(turn.owner, "其他设备")
 
-    def pane_info(self, key, *, include_input=False, names=None):
-        owner, term, _ = self.targets[key]
+    @staticmethod
+    def window_id(owner):
         if not hasattr(owner, "_phone_window_id"):
             owner._phone_window_id = secrets.token_hex(12)
+        return owner._phone_window_id
+
+    def pane_info(self, key, *, include_input=False, names=None):
+        owner, term, _ = self.targets[key]
         cwd = getattr(term, "_working_dir", None) or getattr(owner, "_window_cwd", None)
         project = Path(cwd).name if cwd else ""
         # Distinguish equally named directories without exposing absolute paths.
@@ -997,7 +1016,7 @@ class Pairing(QDialog):
                 ownership["inputOwner"] = self.input_owner_name(turn, names)
         return {**ownership, "id": key, "unread": "1" if self.seen_output[key] != revision else "0", "name": self.name(key), "state": self.pane_state(key),
                 "session": self.session_id(key), "window": owner.windowTitle()[:60],
-                "windowID": owner._phone_window_id, "project": project, "projectID": project_id}
+                "windowID": self.window_id(owner), "project": project, "projectID": project_id}
 
     def name(self, key):
         owner, term, _ = self.targets[key]
@@ -1068,6 +1087,7 @@ class Pairing(QDialog):
         self.background_grants.clear()
         self.projects.clear()
         self.project_picker.setVisible(enabled)
+        self.add_windows.setVisible(enabled)
         self.project_names.setVisible(enabled)
         self.remove_folder.setVisible(enabled)
         self.remove_folder.setEnabled(False)
@@ -1087,6 +1107,90 @@ class Pairing(QDialog):
                 self.saved_projects = []
         if not enabled and self.pending_launch:
             self.finish_launch(False)
+        self.refresh_if_active()
+
+    def open_windows(self, *, recheck=False):
+        if not (self.multiple.isChecked() and self.window_list.isChecked()):
+            return []
+        panels = self.parent()._iter_navigators()
+        if not panels:
+            return []
+        panel = panels[0]
+        base = getattr(self.terminal, "_working_dir", None) or getattr(self.parent(), "_window_cwd", None)
+        rows = []
+        paths = {}
+        for owner in panel._ordered_main_windows(QApplication.instance()):
+            cwd = getattr(owner, "_window_cwd", None)
+            if not cwd or (self.same_project.isChecked() and cwd != base):
+                continue
+            # Cache resolved paths between frames. Recheck aliases again
+            # before granting or using a directory, including after a symlink changes.
+            folder = None if recheck else self.window_paths.get(cwd)
+            if folder is None:
+                try:
+                    folder = Path(cwd).resolve(strict=True)
+                except (OSError, RuntimeError, ValueError):
+                    folder = Path(cwd)
+            paths[cwd] = folder
+            alias = panel._folder_aliases.get(panel._folder_key(owner))
+            rows.append((owner, folder, (alias or Path(cwd).name or folder.anchor)[:120]))
+        self.window_paths = paths
+        return rows
+
+    def window_rows(self, allowed):
+        grants = {path: key for key, path in self.projects.items()} if allowed and self.launch.isChecked() else {}
+        return [{"id": self.window_id(owner), "name": name, "project": grants.get(folder, "")}
+                for owner, folder, name in self.open_windows()]
+
+    def authorize_open_folders(self):
+        if not self.launch.isChecked():
+            return
+        folders = list(dict.fromkeys(path for _, path, _ in self.open_windows(recheck=True)
+                                     if path not in self.projects.values()))
+        if not folders:
+            QMessageBox.information(self, self.add_windows.text(), label(
+                "当前没有需要新增授权的窗口目录。",
+                "No additional open folders need authorization."))
+            return
+        from PyQt6.QtWidgets import QDialogButtonBox
+        prompt = QDialog(self)
+        prompt.setWindowTitle(self.add_windows.text())
+        layout = QVBoxLayout(prompt)
+        warning = QLabel(label(
+            "允许此手机在勾选的目录新建终端和启动 Codex。关闭窗口后授权仍有效，可在项目目录列表中移除。",
+            "Allow this phone to start shells and Codex in checked folders. Access persists after closing a window until you remove the folder."))
+        warning.setWordWrap(True)
+        layout.addWidget(warning)
+        choices = QListWidget()
+        for path in folders:
+            item = QListWidgetItem(str(path), choices)
+            item.setToolTip(str(path))
+            item.setCheckState(Qt.CheckState.Checked)
+        layout.addWidget(choices)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText(label("授权所选目录", "Authorize selected folders"))
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setDefault(True)
+        buttons.accepted.connect(prompt.accept)
+        buttons.rejected.connect(prompt.reject)
+        layout.addWidget(buttons)
+        prompt.resize(540, 360)
+        device = self.device_file
+        accepted = prompt.exec()
+        if sip.isdeleted(self) or sip.isdeleted(prompt):
+            return
+        prompt.deleteLater()
+        if not accepted or not self.launch.isChecked() or self.device_file != device:
+            return
+        folders = [path for i, path in enumerate(folders) if choices.item(i).checkState() == Qt.CheckState.Checked]
+        current = {path for _, path, _ in self.open_windows(recheck=True)}
+        for path in folders:
+            try:
+                if path in current and path.resolve(strict=True) == path and path.is_dir() and path not in self.projects.values():
+                    self.register_project(path)
+            except (OSError, RuntimeError):
+                continue
+        self.saved_projects = list(self.projects.values())
+        self.save_settings()
         self.refresh_if_active()
 
     def choose_project(self):
@@ -1349,11 +1453,18 @@ class Pairing(QDialog):
         key, kind, project = (message.get(k) for k in ("target", "launch", "project"))
         if (not self.modern or not self.permits_launch(socket, key)
                 or not isinstance(project, str) or project not in self.projects
-                or set(message) != {"launch", "target", "project"} or kind not in ("shell", "codex")
+                or set(message) - {"launch", "target", "project", "window"} or kind not in ("shell", "codex")
                 or self.pending_launch or self.image_job):
             socket.sendTextMessage('{"accepted":false}')
             return
         folder = self.projects[project]
+        owner = None
+        if "window" in message:
+            owner = next((w for w, path, _ in self.open_windows(recheck=True)
+                          if self.window_id(w) == message["window"] and path == folder), None)
+            if owner is None:
+                socket.sendTextMessage(json.dumps({"accepted": False, "reason": "窗口已关闭、目录或权限已变化，请重新选择"}))
+                return
         try:
             if folder.resolve(strict=True) != folder or not folder.is_dir():
                 raise OSError()
@@ -1367,10 +1478,10 @@ class Pairing(QDialog):
         if sys.platform == "win32" and kind == "codex" and command[0].lower().endswith((".cmd", ".bat")):
             command = [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", command[0]]
         name = (folder.name or str(folder)) + (" · Codex" if kind == "codex" else " · Shell")
-        self.open_phone_tab(socket, key, folder, name, command)
+        self.open_phone_tab(socket, key, folder, name, command, window=owner)
 
-    def open_phone_tab(self, socket, key, folder, name, command, row=None):
-        owner = self.parent()
+    def open_phone_tab(self, socket, key, folder, name, command, row=None, *, window=None):
+        owner = window if window is not None else self.parent()
         previous = owner.tab_widget.currentWidget()
         focused = owner.active_terminal
         index = owner._add_new_tab(tab_name=name, tab_cwd=str(folder))
@@ -1386,15 +1497,17 @@ class Pairing(QDialog):
             if focused is not None and owner._owns_terminal(focused):
                 owner.active_terminal = focused
                 focused.setFocus()
-        self.pending_launch = (socket, key, term, time.monotonic() + 10)
+        self.pending_launch = (socket, key, term, time.monotonic() + 10, owner, folder if window is not None else None)
         self.check_launch()
 
     def check_launch(self):
         if not self.pending_launch:
             return
-        socket, key, term, limit = self.pending_launch
+        socket, key, term, limit, owner, folder = self.pending_launch
         if (not self.permits_launch(socket, key) or sip.isdeleted(term)
-                or not self.parent()._owns_terminal(term) or time.monotonic() > limit):
+                or sip.isdeleted(owner) or not owner._owns_terminal(term) or time.monotonic() > limit
+                or (folder is not None and (folder not in self.projects.values() or not any(
+                    w is owner and path == folder for w, path, _ in self.open_windows())))):
             self.finish_launch(False)
         elif term.is_starting():
             self.launch_timer.start(80)
@@ -1403,7 +1516,7 @@ class Pairing(QDialog):
 
     def finish_launch(self, ok):
         self.launch_timer.stop()
-        socket, _, term, _ = self.pending_launch
+        socket, _, term, _, owner, _ = self.pending_launch
         self.pending_launch = None
         if socket is not self.phone or socket not in self.clients:
             return
@@ -1414,10 +1527,10 @@ class Pairing(QDialog):
             else:
                 self.record_share(label("手机新建终端", "Terminal created from phone"))
             self.selected = secrets.token_hex(12)
-            if not self.targets:
+            if not self.targets and owner is self.parent():
                 self.terminal = term
                 self.primary = self.selected
-            self.targets[self.selected] = (self.parent(), term, term._backend)
+            self.targets[self.selected] = (owner, term, term._backend)
             self.sync_watches()
             self.refresh_if_active()
             reply = {"accepted": True, "created": self.selected}
@@ -1721,6 +1834,8 @@ class Pairing(QDialog):
             if self.launch.isChecked():
                 permissions.append(label("可新建终端", "Can launch terminals"))
         if self.multiple.isChecked():
+            if self.window_list.isChecked():
+                permissions.append(label("窗口列表", "Window list"))
             permissions.append(label("同启动目录", "Same start folder") if self.same_project.isChecked()
                                else label("所有共享窗格", "All shared panes"))
         else:
@@ -2193,6 +2308,7 @@ class Pairing(QDialog):
             self.update_device_label()
             self.follow.setChecked(False)
             self.multiple.setChecked(False)
+            self.window_list.setChecked(False)
             self.same_project.setChecked(False)
             self.control.setChecked(False)
             self.control.setEnabled(False)
@@ -2771,7 +2887,7 @@ class Pairing(QDialog):
                 save_device(self.device_file, dict(self.identity, hash=self.device_hash,
                             host=self.host.currentText(), port=self.server.serverPort(),
                             name=self.nickname.text().strip(), settings=self.settings(), duration=self.duration.currentData(),
-                            same_project=self.same_project.isChecked(), project_salt=self.project_group_key.hex(),
+                            window_list=self.window_list.isChecked(), same_project=self.same_project.isChecked(), project_salt=self.project_group_key.hex(),
                             scrollback=self.scrollback.isChecked(), follow=self.follow.isChecked(), follow_ssh=self.follow_ssh.isChecked()))
             except OSError:
                 self.remember.setChecked(False)
@@ -2928,6 +3044,8 @@ class Pairing(QDialog):
                     for token, row in self.background_grants.items()
                     if row["rights"] == {"preview"} or (allowed and self.launch.isChecked()
                                                          and Path(row["cwd"]) in self.projects.values())]
+            if self.window_list.isChecked() and self.multiple.isChecked():
+                frame["windows"] = self.window_rows(allowed)
             frame["projects"] = ([{"id": key, "name": str(path)} for key, path in self.projects.items()]
                                  if self.launch.isChecked() and allowed else [])
         if self.modern and self.frame_ack:
@@ -2943,7 +3061,7 @@ class Pairing(QDialog):
             if (self.last and (waiting_ack or now - self.last_frame_at < interval)
                     and all(frame.get(k) == self.last.get(k) for k in (
                         "target", "session", "inputProgram", "waiting", "control", "paused", "temporaryReadOnly", "images",
-                        "inputState", "inputRevision", "returnTicket", "shareDeadline", "projects", "backgroundSessions", "scrollback"))):
+                        "inputState", "inputRevision", "returnTicket", "shareDeadline", "projects", "windows", "backgroundSessions", "scrollback"))):
                 self.deferred = True
                 return
         # Only render terminal cells when we can actually send this frame.

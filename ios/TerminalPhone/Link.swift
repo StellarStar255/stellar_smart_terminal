@@ -156,6 +156,14 @@ struct Project: Identifiable, Equatable {
     let name: String
 }
 
+struct SharedWindow: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let project: String
+    let number: Int
+    var title: String { "\(number). \(name)" }
+}
+
 struct Pane: Identifiable {
     let session: String
     var state: String = "idle"
@@ -983,6 +991,17 @@ final class Link: ObservableObject {
         }
     }
     @Published var projects: [Project] = []
+    @Published private(set) var sharedWindows: [SharedWindow] = []
+
+    func updateWindows(_ rows: [[String: String]]) {
+        var ids = Set<String>()
+        let windows = rows.enumerated().compactMap { index, row -> SharedWindow? in
+            guard let id = row["id"], !id.isEmpty, ids.insert(id).inserted,
+                  let name = row["name"], !name.isEmpty else { return nil }
+            return SharedWindow(id: id, name: name, project: row["project"] ?? "", number: index + 1)
+        }
+        if windows != sharedWindows { sharedWindows = windows }
+    }
     @Published private(set) var backgroundSessions: [Project] = []
     @Published private(set) var backgroundInfo: [String: [String: String]] = [:]
     struct BackgroundPreview: Identifiable {
@@ -1359,7 +1378,10 @@ final class Link: ObservableObject {
         })
         var groups: [PaneGroup] = []
         var indices: [String: Int] = [:]
-        let matches = matchingPanes(query, titles: titles) { labels[groupKey($0).0] ?? "" }
+        let names = mode == "window" ? Dictionary(uniqueKeysWithValues: sharedWindows.map { ($0.id, $0.title) }) : [:]
+        let matches = matchingPanes(query, titles: titles) { pane in
+            [labels[groupKey(pane).0], names[pane.windowID]].compactMap { $0 }.joined(separator: " ")
+        }
         for pane in matches where filter.includes(pane.state) {
             let id = pinned(pane) ? "favorites" : groupKey(pane).0
             if let i = indices[id] { groups[i].panes.append(pane) }
@@ -1426,18 +1448,21 @@ final class Link: ObservableObject {
         return paneTitle(pane)
     }
 
-    func create(_ kind: String, project: String) -> Bool {
+    func create(_ kind: String, project: String, window: SharedWindow? = nil) -> Bool {
         let background = ["attach", "extend", "end", "preview"].contains(kind)
         guard frozen == nil, (background && allowsBackground(kind, project)) || kind == "shell" || kind == "codex" else { return false }
         let canSend = kind == "preview" || (!readOnly && (control || waitingForTerminal))
         guard suspension == nil, canSend, let ws = socket, !sending, !switching, !target.isEmpty,
+              window.map({ !background && $0.project == project && sharedWindows.contains($0) }) ?? true,
               (background ? backgroundSessions : projects).contains(where: { $0.id == project }) else {
             warnMenu("当前无法启动，请检查连接和项目权限")
             return false
         }
         commandStarted = .now
         sending = true
-        send(["launch": kind, "project": project, "target": target], on: ws)
+        var message = ["launch": kind, "project": project, "target": target]
+        if let window { message["window"] = window.id }
+        send(message, on: ws)
         return true
     }
 
@@ -3330,6 +3355,7 @@ final class Link: ObservableObject {
                             self.visitedScreens = self.visitedScreens.filter { live.contains($0.key) }
                         }
                         self.updateBackground(reply["backgroundSessions"] as? [[String: String]] ?? [])
+                        self.updateWindows(reply["windows"] as? [[String: String]] ?? [])
                         self.projects = (reply["projects"] as? [[String: String]] ?? []).compactMap { row in
                             guard let key = row["id"], let path = row["name"] else { return nil }
                             return Project(id: key, name: path)
@@ -4215,6 +4241,7 @@ final class Link: ObservableObject {
         events = []
         notice = nil
         projects = []
+        sharedWindows = []
         updateBackground([])
         panes = []
         lastTyped = nil

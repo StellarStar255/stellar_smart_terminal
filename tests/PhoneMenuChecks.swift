@@ -472,6 +472,23 @@ final class MenuTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["未保存的工作可能丢失。"].firstMatch.exists)
     }
 
+    func testOpenWindows() {
+        let app = launch(["-ProjectPicker", "-OpenWindows"])
+        let row = app.buttons["window.start.east"].firstMatch
+        if !row.waitForExistence(timeout: 1) {
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Piano")).firstMatch.tap()
+        }
+        XCTAssertTrue(row.waitForExistence(timeout: 4))
+        XCTAssertTrue(row.label.contains("1. Concert"))
+        let other = app.buttons["window.start.west"].firstMatch
+        XCTAssertTrue(other.waitForExistence(timeout: 3))
+        XCTAssertFalse(other.isEnabled)
+        if !row.isHittable { app.swipeUp() }
+        row.tap()
+        XCTAssertTrue(app.buttons["启动 Codex"].firstMatch.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["新建终端"].firstMatch.exists)
+    }
+
     func testProjectPicker() {
         let app = launch(["-ProjectPicker"])
         let add = app.buttons["pane.newTerminal"].firstMatch
