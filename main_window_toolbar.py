@@ -424,11 +424,14 @@ class ToolbarMixin:
                 window._relayout_toolbars()
 
     def _toolbar_end_buttons(self):
+        buttons = [self.llm_config_btn] if self._llm_at_toolbar_end else []
         if self._show_phone_button:
-            return self.phone_btn, self.toolbar_settings_btn
-        self.phone_btn.hide()
-        self.phone_btn.setParent(self)
-        return (self.toolbar_settings_btn,)
+            buttons.append(self.phone_btn)
+        else:
+            self.phone_btn.hide()
+            self.phone_btn.setParent(self)
+        buttons.append(self.toolbar_settings_btn)
+        return buttons
 
     def _set_toolbar_window_switcher(self, enabled):
         if not app_config.update_config({'toolbar_window_switcher': enabled}, description='toolbar window switcher'):
@@ -1173,7 +1176,7 @@ class ToolbarMixin:
             "面板": ["explorer_toggle_btn", "git_toggle_btn", "remote_toggle_btn"],
             "面板与编辑器": ["vscode_open_btn", "cursor_open_btn", "log_toggle_btn"],
             "主题": ["theme_combo", "icon_tint_checkbox"],
-            "设置": ["llm_config_btn", "gui_font_spin", "opacity_spin", "lang_combo"],
+            "设置": ["gui_font_spin", "opacity_spin", "lang_combo", "llm_config_btn"],
         }
 
         # 主题组的装饰前缀
@@ -1208,6 +1211,16 @@ class ToolbarMixin:
                 if btn_name not in self._group_default_orders[target_group]:
                     self._group_default_orders[target_group].append(btn_name)
 
+        # 默认将设置组末尾的 AI 按钮放到 Pin 后，保留用户自定义的组和位置。
+        settings_order = self._get_button_order("设置") or []
+        self._llm_at_toolbar_end = (
+            "llm_config_btn" in self._group_button_dicts["设置"]
+            and ("llm_config_btn" not in settings_order or settings_order[-1] == "llm_config_btn")
+        )
+        if self._llm_at_toolbar_end:
+            del self._group_button_dicts["设置"]["llm_config_btn"]
+            self._group_default_orders["设置"].remove("llm_config_btn")
+
         # ===== 按 group_order 添加按钮到工具栏 =====
         effective_group_order = self._get_effective_group_order()
 
@@ -1238,7 +1251,7 @@ class ToolbarMixin:
                         self._group_default_orders.get(group_name, [])
                     )
 
-        # Pin、手机和设置按钮（非固定模式直接加到 main_toolbar）
+        # Pin 和末尾图标（非固定模式直接加到 main_toolbar）
         if not is_double_row:
             toolbar.addWidget(self.pin_row2_checkbox)
             for button in self._toolbar_end_buttons():
@@ -1579,11 +1592,13 @@ class ToolbarMixin:
                         w.show()
                         self._toolbar_actions[btn_name] = new_action
 
-            # 5. Pin、手机和设置放最后
+            # 5. Pin 和末尾图标
             pin_action = self.main_toolbar.addWidget(self.pin_row2_checkbox)
             self.pin_row2_checkbox.show()
             for button in self._toolbar_end_buttons():
-                self.main_toolbar.addWidget(button)
+                action = self.main_toolbar.addWidget(button)
+                if button is self.llm_config_btn:
+                    self._toolbar_actions["llm_config_btn"] = action
                 button.show()
             self._cleanup_toolbar_separators(self.main_toolbar, pin_action)
 
@@ -1681,7 +1696,7 @@ class ToolbarMixin:
                     self._flow_layout.addWidget(w)
                     w.show()
 
-        # 3. Pin、手机和设置放最后
+        # 3. Pin 和末尾图标
         sep = self._create_flow_separator()
         self._flow_layout.addWidget(sep)
         self.pin_row2_checkbox.setParent(self._pinned_flow_widget)

@@ -452,9 +452,9 @@ class ToolbarManagerDialog(QDialog):
         ("icon_tint_checkbox", "染色", True, "主题"),
 
         # 第七组：设置
-        ("llm_config_btn", "LLM配置", True, "设置"),
         ("gui_font_spin", "GUI字号", True, "设置"),
         ("lang_combo", "语言", True, "设置"),
+        ("llm_config_btn", "LLM配置", True, "设置"),
     ]
 
     # 分组定义（用于默认顺序）

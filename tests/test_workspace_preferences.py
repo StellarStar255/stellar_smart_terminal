@@ -330,7 +330,8 @@ class TestWorkspacePreferences(unittest.TestCase):
                     else:
                         bar = w.main_toolbar
                         widgets = [bar.widgetForAction(a) for a in bar.actions()]
-                    self.assertEqual(widgets[-2:], [w.phone_btn, w.toolbar_settings_btn])
+                    self.assertEqual(widgets[-3:], [w.llm_config_btn, w.phone_btn, w.toolbar_settings_btn])
+                    self.assertEqual(widgets.count(w.llm_config_btn), 1)
                     self.assertEqual(widgets.count(w.phone_btn), 1)
                     self.assertEqual(w.phone_btn.toolTip(), t("toolbar.phone_share"))
                     self.assertEqual(w.phone_btn.accessibleName(), w.phone_btn.toolTip())
@@ -362,6 +363,13 @@ class TestWorkspacePreferences(unittest.TestCase):
             for pinned in (False, True):
                 w.pin_row2_checkbox.setChecked(pinned)
                 self.assertTrue(w.phone_btn.isHidden())
+                if pinned:
+                    layout = w._flow_layout
+                    widgets = [layout.itemAt(i).widget() for i in range(layout.count())]
+                else:
+                    widgets = [w.main_toolbar.widgetForAction(a) for a in w.main_toolbar.actions()]
+                self.assertEqual(widgets[-2:], [w.llm_config_btn, w.toolbar_settings_btn])
+                self.assertEqual(widgets.count(w.llm_config_btn), 1)
                 self.assertNotIn(w.phone_btn, [w.main_toolbar.widgetForAction(a) for a in w.main_toolbar.actions()])
 
     def test_pin_preference_survives_another_windows_save(self):
