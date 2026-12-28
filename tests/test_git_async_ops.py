@@ -3,8 +3,8 @@
     QT_QPA_PLATFORM=offscreen python3 -m pytest tests/test_git_async_ops.py -v
 
 commit 与 checkout 原来在 GUI 线程同步执行（_run_git 超时上限 30s，
-pre-commit hook / 大仓库下会冻结整个窗口），现改为复用 _GitOpWorker
-后台执行。这里用真实临时仓库端到端验证异步路径的行为与结果。
+pre-commit hook / 大仓库下会冻结整个窗口），现改为在后台线程
+执行。这里用真实临时仓库端到端验证异步路径的行为与结果。
 """
 import os
 import subprocess
@@ -96,6 +96,18 @@ class TestGitAsyncOps(unittest.TestCase):
                 return
             time.sleep(0.01)
         raise TimeoutError("git workers did not finish")
+
+    def test_fetch_refreshes_once_after_success_or_partial_failure(self):
+        with patch.object(self.panel, '_refresh_all_async') as refresh:
+            for result in (True, False):
+                refresh.reset_mock()
+                with patch.object(self.panel.git_manager, 'fetch', return_value=result) as fetch:
+                    self.panel._fetch_async(force=True)
+                    self.panel._fetch_async(force=True)
+                    self._wait_workers()
+                    fetch.assert_called_once_with()
+                self.assertFalse(self.panel._fetch_running)
+                refresh.assert_called_once_with()
 
     def test_commit_runs_in_background_and_succeeds(self):
         with open(os.path.join(self.repo, 'b.txt'), 'w') as f:

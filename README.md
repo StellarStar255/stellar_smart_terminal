@@ -12,7 +12,7 @@ Keep several terminal tabs in one window, split the terminal into panes, or open
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.36.66 release notes](docs/releases/v1.36.66.md) — See open windows on iPhone before a terminal starts. Launch a shell or Codex in an authorized window without changing the selected desktop tab.
+[v1.36.67 release notes](docs/releases/v1.36.67.md) — Git remembers the repository selected in each window across restarts. The compact branch picker keeps your selection during background refreshes.
 
 ![Stellar Smart Terminal screenshot](assets/smart_terminal_example1.png)
 

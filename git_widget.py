@@ -1073,26 +1073,18 @@ class _CommitMessageWorker(QThread):
         return text
 
 
-class _GitOpWorker(QThread):
-    """后台执行 push/pull 等网络操作，避免阻塞 UI 线程（否则会卡死）。
+class _FetchWorker(QThread):
+    """Use QThread.finished for completion, even during interpreter teardown."""
 
-    GitManager 内部通过 Qt 信号回报错误/状态，跨线程会自动排队到 UI 线程，
-    所以在工作线程里直接调用是安全的。
-    """
-    done = pyqtSignal(bool, str)  # (success, kind)
-
-    def __init__(self, fn, kind: str, parent=None):
-        super().__init__(parent)
-        self._fn = fn
-        self._kind = kind
+    def __init__(self, fetch):
+        super().__init__()
+        self._fetch = fetch
 
     def run(self):
         try:
-            ok = bool(self._fn())
+            self._fetch()
         except Exception:
-            logger.exception("git op '%s' failed", self._kind)
-            ok = False
-        self.done.emit(ok, self._kind)
+            logger.exception("git fetch failed")
 
 
 class _RefreshWorker(QThread):
@@ -4119,16 +4111,13 @@ class GitPanel(QWidget):
             return
         self._last_fetch_ts = now
         self._fetch_running = True
-        worker = _GitOpWorker(self._git_manager.fetch, 'fetch', self)
-        worker.done.connect(self._on_fetch_done)
+        worker = _FetchWorker(self._git_manager.fetch)
         worker.finished.connect(self._on_fetch_finished)
         self._register_worker(worker)
         worker.start()
 
     def _on_fetch_finished(self):
         self._fetch_running = False
-
-    def _on_fetch_done(self, _ok: bool, _kind: str):
         # A failed multi-remote fetch can still have updated some remote refs.
         self._refresh_all_async()
 
