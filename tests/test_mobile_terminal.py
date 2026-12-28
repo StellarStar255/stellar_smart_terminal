@@ -143,7 +143,7 @@ def test_hide_preserves_input_and_restores_from_badge_or_menu(share):
     wait_for(lambda: client.state() == QAbstractSocket.SocketState.UnconnectedState)
 
 
-def test_one_status_entry_for_all_hosted_phones(share, monkeypatch):
+def test_one_status_entry_for_all_hosted_phones(share):
     first, _ = share
     owner = first.parent()
     owner.show()
@@ -152,8 +152,18 @@ def test_one_status_entry_for_all_hosted_phones(share, monkeypatch):
     wait_for(lambda: replies)
     first.approve()
     first.hide_sharing()
-    second = mobile.Pairing(owner, first.terminal, mobile.new_device_file())
-    second.show()
+    badge = first.sharing_badge
+    owner._current_active_terminal = lambda: first.terminal
+
+    def click_menu_item(name):
+        badge.click()
+        wait_for(badge.popup.isVisible)
+        action = next(a for a in badge.popup.actions() if a.objectName() == name)
+        QTest.mouseClick(badge.popup, Qt.MouseButton.LeftButton, pos=badge.popup.actionGeometry(action).center())
+
+    click_menu_item("phonePair")
+    second = next(w for w in owner.findChildren(mobile.Pairing) if w.isVisible())
+    assert second.device_file != first.device_file and second.terminal is first.terminal
     second.start.click()
     other, messages = connect(second, {"secret": second.secret, "v": 2})
     wait_for(lambda: messages)
@@ -162,7 +172,6 @@ def test_one_status_entry_for_all_hosted_phones(share, monkeypatch):
     second.hide_sharing()
     other.abort()
     wait_for(lambda: second.connection_state() == "waiting")
-    badge = first.sharing_badge
     assert badge is second.sharing_badge
     assert owner.statusBar().findChildren(mobile.PhoneShareStatus) == [badge]
     assert "· 2" in badge.text() and "Birch" not in badge.text()
@@ -184,16 +193,45 @@ def test_one_status_entry_for_all_hosted_phones(share, monkeypatch):
     second.reject()
     wait_for(lambda: "· 1" in badge.text() and not badge.popup.isVisible())
     assert first.approved and phone.isValid()
-    opened = []
-    monkeypatch.setattr(mobile, "show_pairing", lambda host, device: opened.append((host, device)))
-    monkeypatch.setattr(mobile, "show_overview", lambda host: opened.append(host))
-    for name in ("phonePair", "phoneOverview"):
-        badge.click()
-        action = next(a for a in badge.popup.actions() if a.objectName() == name)
-        QTest.mouseClick(badge.popup, Qt.MouseButton.LeftButton, pos=badge.popup.actionGeometry(action).center())
-    assert opened[0][0] is owner and opened[0][1] != first.device_file and opened[1] is owner
+    click_menu_item("phoneOverview")
+    overview = owner.findChild(mobile.ShareOverview)
+    assert overview.isVisible() and overview.table.rowCount() == 1
+    assert "Birch" in overview.table.item(0, 0).text()
+    overview.close()
     first.reject()
     assert badge.isHidden()
+
+
+def test_status_menu_keyboard_reopen_and_live_updates(share):
+    dialog, _ = share
+    dialog.parent().show()
+    phone, replies = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: replies)
+    dialog.approve()
+    dialog.hide_sharing()
+    badge = dialog.sharing_badge
+    for i in range(12):
+        badge.click()
+        wait_for(badge.popup.isVisible)
+        QTest.keyClick(badge.popup, Qt.Key.Key_Down)
+        QTest.keyClick(badge.popup, Qt.Key.Key_Down)
+        action = badge.rows[dialog][0]
+        assert badge.popup.activeAction() == action
+        dialog.latency_ms = 1000 + i
+        dialog.update_latency_tip()
+        assert f"{1000 + i} ms" in action.text()
+        assert badge.popup.activeAction() == action
+        if i % 2:
+            QTest.keyClick(badge.popup, Qt.Key.Key_Return)
+            wait_for(dialog.isVisible)
+            dialog.hide_sharing()
+        else:
+            QTest.keyClick(badge.popup, Qt.Key.Key_Escape)
+            assert not dialog.isVisible()
+        assert not badge.rows and not badge.popup.isVisible()
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        assert len(badge.popup.findChildren(mobile.QWidgetAction)) == 1
+    assert phone.isValid()
 
 
 def test_hidden_temporary_share_ends_on_disconnect(share):
@@ -1313,8 +1351,13 @@ def test_active_share_survives_host_close_and_waits_after_last_pane(share):
         dialog.monotonic_end = time.monotonic() + 120
         dialog.refresh()
         port = dialog.server.serverPort()
+        previous_badge = dialog.sharing_badge
+        previous_badge.click()
+        wait_for(previous_badge.popup.isVisible)
         original._closing_in_progress = True
         mobile.release_phone_window(original)
+        assert previous_badge.isHidden() and not previous_badge.popup.isVisible()
+        assert not previous_badge.rows
         assert dialog.parent() is other and not dialog.isVisible()
         assert dialog.sharing_badge.parent() is other.statusBar()
         assert dialog.expiry_prompt.parent() is other.statusBar()
@@ -1562,12 +1605,15 @@ def test_live_latency_and_pane_counts_clear_after_disconnect(share):
     assert dialog.probe is not None
     dialog.receive_pong(dialog.phone, 850, dialog.probe)
     assert "850 ms" in owner.phone_btn.toolTip()
+    assert "850 ms" in dialog.sharing_badge.toolTip()
+    assert "850 ms" in dialog.sharing_badge.accessibleName()
     dialog.terminal._cleaned_up = True
     dialog.refresh()
     assert mobile.label("0 个窗格", "0 panes") in owner.phone_btn.toolTip()
     phone.abort()
     wait_for(lambda: dialog.phone is None)
     assert " ms" not in owner.phone_btn.toolTip()
+    assert " ms" not in dialog.sharing_badge.toolTip()
     assert owner.phone_btn.property("connectedPhones") == 0
     assert not dialog.probe_timer.isActive()
 
@@ -2798,7 +2844,11 @@ def test_repeated_revoke_releases_connections_and_timers(share):
             term.screen.display = [f"Sample {step} {row} " + "树" * 120] * 64
             dialog.refresh()
         path = dialog.device_file
+        badge = dialog.sharing_badge
+        badge.click()
+        assert dialog in badge.rows
         dialog.forget()
+        assert not badge.rows and not badge.popup.isVisible() and badge.isHidden()
         assert not path.exists() and not writes
         assert not dialog.clients and not dialog.watches and dialog.connection_id is None
         assert not dialog.server.isListening() and not dialog.probe_timer.isActive()

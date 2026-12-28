@@ -2123,10 +2123,13 @@ class Pairing(QDialog):
 
     def update_latency_tip(self):
         self.update_route_status()
-        badge = self.sharing_badge
-        if badge is not None and self in badge.rows:
-            badge.update_row(self)
         active = sharing_windows()
+        badge = self.sharing_badge
+        if badge is not None and not sip.isdeleted(badge):
+            owner = self.parent()
+            set_phone_tip(badge, [w for w in active if w.parent() is owner])
+            if self in badge.rows:
+                badge.update_row(self)
         for window in QApplication.topLevelWidgets():
             button = getattr(window, "phone_btn", None)
             if button is not None and not sip.isdeleted(button):
