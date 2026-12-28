@@ -8,6 +8,7 @@
 import os
 import sys
 import unittest
+from contextlib import ExitStack
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import ANY, Mock, patch
@@ -31,6 +32,14 @@ class PresetSyncAcrossWindowsTest(unittest.TestCase):
 
     def setUp(self):
         import main_window
+        from utils import get_config_path
+
+        # unittest discover 不加载 conftest。隔离读写路径，包括已导入的窗口类缓存。
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        data = stack.enter_context(TemporaryDirectory())
+        stack.enter_context(patch.dict(os.environ, STELLAR_DATA_DIR=data))
+        stack.enter_context(patch.object(main_window.MainWindow, 'CONFIG_FILE', get_config_path()))
         self.windows = []
         for _ in range(2):
             w = main_window.MainWindow()
