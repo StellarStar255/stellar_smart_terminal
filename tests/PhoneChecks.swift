@@ -6,6 +6,39 @@ extension Link {
         Task { await runChecks(scene: true) }
     }
 
+    func runWindows() async {
+        let result = URL.documentsDirectory.appending(path: "result")
+        func stage(_ text: String) { try! text.write(to: result, atomically: true, encoding: .utf8) }
+        func wait(_ predicate: () -> Bool) async {
+            for _ in 0..<150 {
+                if predicate() { return }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            preconditionFailure("Window transition timed out")
+        }
+        stage("pairing")
+        connect(#"TEST_INVITATION"#)
+        await wait { self.control && self.saved != nil && self.sharedWindows.count == 2 && !self.projects.isEmpty }
+        let pin = saved!.pin
+        for i in 0..<5 {
+            stage("resume missing pane \(i)")
+            disconnect()
+            UserDefaults.standard.set("ended-session", forKey: "lastPane." + pin)
+            reconnect()
+            await wait { self.missingSession && self.waitingForTerminal && self.sharedWindows.count == 2 }
+            let first = sharedWindows[0], second = sharedWindows[1]
+            precondition(first.name == second.name && first.project.isEmpty && !second.project.isEmpty)
+            precondition(!create("shell", project: second.project, window: first))
+            stage("launch after missing pane \(i)")
+            precondition(create("shell", project: second.project, window: second))
+            await wait { self.screen == "Sketch \(i)" && !self.sending }
+            stage("restore controls \(i)")
+            await wait { self.control && !self.missingSession && !self.switching && !self.waitingForTerminal }
+            precondition(panes.first { $0.id == target }?.windowID == second.id)
+        }
+        stage("PASS")
+    }
+
     func runStress() async {
         let result = URL.documentsDirectory.appending(path: "result")
         func stage(_ text: String) { try! text.write(to: result, atomically: true, encoding: .utf8) }

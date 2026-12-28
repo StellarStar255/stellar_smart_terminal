@@ -436,7 +436,7 @@ class Pairing(QDialog):
                                             "Share window list, including inactive project names"))
         self.window_list.setEnabled(False)
         self.multiple.toggled.connect(self.window_list.setEnabled)
-        self.window_list.toggled.connect(self.refresh_if_active)
+        self.window_list.toggled.connect(self.window_list_changed)
         self.followed = {}
         self.follow = QCheckBox(label("自动共享后续新建的本地终端", "Automatically share new local terminals"))
         self.follow_ssh = QCheckBox(label("同时共享后续新建的 SSH 连接", "Include new SSH connections"))
@@ -1109,6 +1109,14 @@ class Pairing(QDialog):
             self.finish_launch(False)
         self.refresh_if_active()
 
+    def window_list_changed(self, enabled):
+        # A later re-enable must not revive an outstanding window grant.
+        if not enabled:
+            self.window_paths.clear()
+            if self.pending_launch and self.pending_launch[-1] is not None:
+                self.finish_launch(False)
+        self.refresh_if_active()
+
     def open_windows(self, *, recheck=False):
         if not (self.multiple.isChecked() and self.window_list.isChecked()):
             return []
@@ -1505,11 +1513,14 @@ class Pairing(QDialog):
             return
         socket, key, term, limit, owner, folder = self.pending_launch
         if (not self.permits_launch(socket, key) or sip.isdeleted(term)
-                or sip.isdeleted(owner) or not owner._owns_terminal(term) or time.monotonic() > limit
-                or (folder is not None and (folder not in self.projects.values() or not any(
-                    w is owner and path == folder for w, path, _ in self.open_windows())))):
+                or sip.isdeleted(owner) or not owner._owns_terminal(term) or time.monotonic() > limit):
             self.finish_launch(False)
-        elif term.is_starting():
+            return
+        starting = term.is_starting()
+        if folder is not None and (folder not in self.projects.values() or not any(
+                w is owner and path == folder for w, path, _ in self.open_windows(recheck=not starting))):
+            self.finish_launch(False)
+        elif starting:
             self.launch_timer.start(80)
         else:
             self.finish_launch(term.is_running())

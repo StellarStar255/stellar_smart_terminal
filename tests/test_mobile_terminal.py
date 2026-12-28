@@ -3481,15 +3481,27 @@ def test_promote_preserves_only_existing_phone_target(share, monkeypatch):
     assert term._phone_receipts[0] is term._backend and term._phone_receipts[1] is receipts
 
 
-@pytest.mark.parametrize("kind", ["shell", "codex"])
-def test_window_list_and_launch_in_named_window(share, tmp_path, monkeypatch, kind):
+@pytest.mark.parametrize("kind,interrupt", [
+    ("shell", None), ("codex", None), ("shell", "revoke"), ("shell", "close"), ("shell", "move"),
+    ("shell", "retarget"),
+])
+def test_window_list_and_launch_in_named_window(share, tmp_path, monkeypatch, kind, interrupt):
     dialog, term, phone, frames, writes = idle_share(share)
     owner = dialog.parent()
     other = QMainWindow()
     garden = (tmp_path / "Garden").resolve()
     garden.mkdir()
     owner._window_cwd = str(tmp_path.resolve())
-    other._window_cwd = str(garden)
+    selected = garden
+    if interrupt == "retarget":
+        selected = tmp_path / "Gate"
+        try:
+            selected.symlink_to(garden, target_is_directory=True)
+        except OSError:
+            other.deleteLater()
+            dialog.reject()
+            pytest.skip("Directory symlinks unavailable")
+    other._window_cwd = str(selected)
     other.tab_terminals = {}
     other.active_terminal = None
     other.tab_widget = SimpleNamespace(currentWidget=lambda: None, tabText=lambda i: "Spring")
@@ -3504,7 +3516,7 @@ def test_window_list_and_launch_in_named_window(share, tmp_path, monkeypatch, ki
     child.screen = SimpleNamespace(display=["Spring"])
     child.get_split_label = lambda: None
     child.is_running = lambda: child._backend is not None
-    child.is_starting = lambda: False
+    child.is_starting = lambda: interrupt is not None
     other._owns_terminal = lambda item: item is child
     launched = []
 
@@ -3528,7 +3540,7 @@ def test_window_list_and_launch_in_named_window(share, tmp_path, monkeypatch, ki
         dialog.window_list.setChecked(True)
         wait_for(lambda: frames[-1].get("windows"))
         first, second = frames[-1]["windows"]
-        assert first["name"] == "Garden" and first["project"] == ""
+        assert first["name"] == selected.name and first["project"] == ""
         assert second["project"] and first["id"] != second["id"]
         assert all(not row["project"] for row in dialog.window_rows(False))
         assert str(tmp_path) not in json.dumps(dialog.window_rows(False))
@@ -3551,11 +3563,30 @@ def test_window_list_and_launch_in_named_window(share, tmp_path, monkeypatch, ki
         windows.append(other)
         other._window_cwd = owner._window_cwd
         denied()
-        other._window_cwd = str(garden)
+        other._window_cwd = str(selected)
         dialog.window_list.setChecked(False)
         denied()
         dialog.window_list.setChecked(True)
+        frames.clear()
         phone.sendTextMessage(json.dumps(request))
+        if interrupt:
+            wait_for(lambda: dialog.pending_launch is not None)
+            if interrupt == "revoke":
+                dialog.window_list.setChecked(False)
+                dialog.window_list.setChecked(True)
+            elif interrupt == "close":
+                windows.remove(other)
+            elif interrupt == "retarget":
+                selected.unlink()
+                selected.symlink_to(tmp_path, target_is_directory=True)
+            else:
+                other._window_cwd = owner._window_cwd
+            child.is_starting = lambda: False
+            dialog.check_launch()
+            assert not dialog.targets and not dialog.pending_launch
+            wait_for(lambda: any(frame.get("accepted") is False for frame in frames))
+            assert not any(frame.get("created") for frame in frames)
+            return
         wait_for(lambda: any(frame.get("created") for frame in frames))
         assert launched == [(["sample-shell" if kind == "shell" else "sample-cli"], str(garden))]
         assert dialog.targets[dialog.selected][0] is other

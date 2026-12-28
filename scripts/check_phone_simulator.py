@@ -25,6 +25,7 @@ def peer(folder, *, stress=False, relay=False, soak=False):
     import mobile_terminal as mobile
 
     app = QApplication([])
+    windows = "--windows" in sys.argv
     host = "::1" if folder.name == "south" else "127.0.0.1"
     mobile.addresses = lambda: [host]
     mobile.pairing_file = lambda: folder / "phone.json"
@@ -133,6 +134,48 @@ def peer(folder, *, stress=False, relay=False, soak=False):
     dialog.receive_image = image_reply
     dialog.scrollback.setChecked(True)
     dialog.targets[secrets.token_hex(12)] = (owner, panes[1], panes[1]._backend)
+    if windows:
+        # Two same-named folders, only the second can launch. Never start a real process.
+        owners = [QMainWindow(), QMainWindow()]
+        for index, window in enumerate(owners):
+            path = folder.resolve() / str(index) / "Gallery"
+            path.mkdir(parents=True)
+            window._window_cwd = str(path)
+            window.tab_terminals = {}
+        panel = SimpleNamespace(_ordered_main_windows=lambda app: owners, _folder_aliases={}, _folder_key=lambda w: "")
+        owner._iter_navigators = lambda: [panel]
+        destination = owners[1]
+        destination.active_terminal = None
+        destination.tab_widget = SimpleNamespace(currentWidget=lambda: None, tabText=lambda i: "Sketch")
+        destination._owns_terminal = lambda term: term.parent() is destination
+
+        def add_tab(**kwargs):
+            index = len(destination.tab_terminals)
+            child = QWidget(destination)
+            child._backend = None
+            child._cleaned_up = False
+            child._screen_lock = threading.Lock()
+            child.get_split_label = lambda: None
+            child.is_running = lambda: True
+            child.is_starting = lambda: False
+            child.screen = SimpleNamespace(display=[f"Sketch {index}"])
+
+            def start(command, cwd):
+                assert cwd == destination._window_cwd
+                child._backend = SimpleNamespace()
+                # Alternate which arrives first: the screen or the creation receipt.
+                if index % 2:
+                    child._screen_lock.acquire()
+                    QTimer.singleShot(80, child._screen_lock.release)
+                (folder / "consumed").write_text(str(index + 1))
+
+            child.start_process = start
+            destination.tab_terminals[index] = [child]
+            return index
+
+        destination._add_new_tab = add_tab
+        dialog.multiple.setChecked(True)
+        dialog.window_list.setChecked(True)
     dialog.show()
     dialog.listen()
     assert dialog.server.serverAddress().isLoopback()
@@ -156,6 +199,9 @@ def peer(folder, *, stress=False, relay=False, soak=False):
         if dialog.phone and not dialog.approved and not dialog.persistent:
             dialog.approve()
             dialog.control.setChecked(True)
+            if windows:
+                dialog.launch.setChecked(True)
+                dialog.add_project(destination._window_cwd)
             dialog.hide()
         if dialog.approved:
             if relay and dialog.economy_frames and not (folder / "economy").exists():
@@ -222,10 +268,11 @@ def wait_for_invite(service, folder, timeout=60):
 def check(folder, *, scene=False, overview=False, stress=False, relay=False, soak=False):
     # --soak retains the real Console and measures the same process across reconnects.
     scene = scene or soak
+    windows = "--windows" in sys.argv
     route_cycles = 100 if relay and "--repeat" in sys.argv else 2
     cycles = 24 if soak else 9
-    if sum((scene, overview, stress, relay)) > 1:
-        raise SystemExit("Choose one of --scene, --overview, --relay or --stress")
+    if sum((scene, overview, stress, relay, windows)) > 1:
+        raise SystemExit("Choose one of --scene, --overview, --relay, --windows or --stress")
     devices = json.loads(sim("list", "devices", "booted", "-j"))["devices"]
     phones = [dev["udid"] for group in devices.values() for dev in group
               if "iPhone" in dev.get("deviceTypeIdentifier", "")]
@@ -246,7 +293,7 @@ def check(folder, *, scene=False, overview=False, stress=False, relay=False, soa
         entry.write_text(text.replace("link.startOnce()", "link.startSceneCheck()"))
     else:
         assert text.count("WindowGroup { Console() }") == 1
-        method = "runRelay" if relay else "runStress" if stress else "runChecks"
+        method = "runWindows" if windows else "runRelay" if relay else "runStress" if stress else "runChecks"
         entry.write_text(text.replace("WindowGroup { Console() }",
                                       'WindowGroup { Text("Checking").task { await Link().' + method + '() } }'))
     peers = (folder / "north", folder / "south")
@@ -256,8 +303,12 @@ def check(folder, *, scene=False, overview=False, stress=False, relay=False, soa
         if relay:
             suite = (ROOT / "tests/PhoneRelayChecks.swift").read_text()
         for path, key in zip(peers, ("TEST_INVITATION", "OTHER_INVITATION")):
+            if windows and path != peers[0]:
+                break
             path.mkdir()
             command = [sys.executable, str(Path(__file__).resolve()), "--peer", str(path)]
+            if windows:
+                command.append("--windows")
             if relay:
                 command.append("--relay")
             if soak:
@@ -311,7 +362,7 @@ def check(folder, *, scene=False, overview=False, stress=False, relay=False, soa
             timeout=150)
         try:
             result = Path(sim("get_app_container", device, bundle, "data")) / "Documents/result"
-            stages = [f"cycle{i}" for i in range(cycles)] if scene else ([] if overview or stress or relay else ["paired"])
+            stages = [f"cycle{i}" for i in range(cycles)] if scene else ([] if overview or stress or relay or windows else ["paired"])
             started = time.monotonic()
             first_pid = None
             for stage in [*stages, "PASS"]:
@@ -337,7 +388,9 @@ def check(folder, *, scene=False, overview=False, stress=False, relay=False, soa
                 if stage == "PASS" and relay:
                     assert (peers[0] / "economy").exists(), "Missing low power frame acknowledgement"
                 if stage == "PASS" and not scene and not overview and not relay:
-                    assert (peers[0 if stress else 1] / "consumed").exists()
+                    assert (peers[0 if stress or windows else 1] / "consumed").exists()
+                if windows:
+                    assert (peers[0] / "consumed").read_text() == "5"
                 if soak:
                     stats = subprocess.check_output(["ps", "-p", str(pid), "-o", "time=,rss="], text=True).split()
                     print(f"elapsed={time.monotonic()-started:.2f} cpu={stats[0]} rssKiB={stats[1]}", flush=True)

@@ -3495,17 +3495,25 @@ final class Link: ObservableObject {
                     if ok, reply["located"] as? Bool == true {
                         self.showDelivery("已在电脑上定位", temporary: true)
                     }
-                    if ok, let created = reply["created"] as? String, created != self.target {
-                        self.switching = true
-                        self.requested = created
-                        self.commandStarted = .now
-                    }
                     if let destination = self.typingTarget {
                         self.typingTicket = ok && destination == self.target ? reply["inputTicket"] as? String : nil
                         if !ok || !self.control || destination != self.target { self.keystrokes.removeAll() }
                         self.typingTarget = nil
                     }
                     self.sending = false
+                    if ok, let created = reply["created"] as? String {
+                        if created != self.target {
+                            // The next frame confirms the newly created session.
+                            self.switching = true
+                            self.requested = created
+                            self.requestedSession = nil
+                            self.commandStarted = .now
+                        } else if self.missingSession {
+                            // A frame may precede its creation receipt. Request a fresh
+                            // selection frame, never a second launch or a guessed session.
+                            self.select(created)
+                        }
+                    }
                     if self.sendingImage, let key = self.photoKey, var batch = self.batches[key] {
                         if ok {
                             self.rememberPhoto(batch.remaining[0], id: batch.tokens[batch.completed], key: key)
