@@ -2818,7 +2818,6 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         try:
             if not styles_scaled:
                 self._scale_gui_font_sizes(self._gui_font_size)
-                self._sync_toolbar_control_heights()
             self._apply_gui_font_to_git_panel()
             if hasattr(self, "_ql_popup") and self._ql_popup.isVisible():
                 self._ql_fit_rows()

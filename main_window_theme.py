@@ -192,7 +192,7 @@ def message_box_qss(theme: dict, check_image: str = "") -> str:
 
 
 def brand_button_qss(theme: dict, bg: str, hover: str, checked: str = None,
-                     *, padding: str = "3px 15px", radius: str = "4px",
+                     *, padding: str = "8px 15px", radius: str = "4px",
                      extra: str = "", text_color: str = "white") -> str:
     """品牌色/功能色按钮（Explorer 绿、Git 橙、Split 紫…）的主题化样式。
 
@@ -412,7 +412,7 @@ class ThemeMixin:
                 background-color: {t['bg_lighter']};
                 color: {t['text']};
                 border: none;
-                padding: 3px 15px;
+                padding: 8px 15px;
                 border-radius: 4px;
                 font-size: 13px;
             }}
@@ -1017,7 +1017,7 @@ class ThemeMixin:
                     background-color: {t.get('input_bg', t['bg_medium'])};
                     border: {bw} solid {t['border']};
                     border-radius: 6px;
-                    padding: 3px 12px;
+                    padding: 5px 12px;
                     padding-right: 36px;
                     color: {t['text']};
                     font-size: 12px;
@@ -1274,8 +1274,6 @@ class ThemeMixin:
         # 还原+清空，此时所有控件都处于未缩放基准，缩放不会复合放大）。
         if self._gui_font_size != 0:
             self._scale_gui_font_sizes(self._gui_font_size)
-
-        self._sync_toolbar_control_heights()
 
         # 样式变更后刷新 flow layout 高度
         if self._pinned_flow_toolbar is not None and self._pinned_flow_toolbar.isVisible():
