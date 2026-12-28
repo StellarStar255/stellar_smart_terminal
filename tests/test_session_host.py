@@ -2683,7 +2683,7 @@ def test_managed_process_drains_final_output_and_exit_status(home, status):
         backend.stop()
 
 
-def test_late_refresh_after_poll_owner_destroyed(monkeypatch):
+def test_late_refresh_after_poll_owner_destroyed():
     from PyQt6 import sip
     from PyQt6.QtCore import QObject
     from PyQt6.QtTest import QTest
@@ -2691,8 +2691,13 @@ def test_late_refresh_after_poll_owner_destroyed(monkeypatch):
     application()
     owner = QObject()
     calls = []
-    monkeypatch.setattr(h, 'sessions', lambda op: calls.append(op) or [])
-    refresh = ui.poll(owner, 'metrics', calls.append, 1000)
+    # Other windows can poll metrics on the same QApplication. Observe only
+    # this timer's scan gate and result callback.
+    def active():
+        calls.append('scan')
+        return True
+
+    refresh = ui.poll(owner, 'metrics', calls.append, 1000, active=active)
     sip.delete(owner)
     refresh()
     QTest.qWait(100)
