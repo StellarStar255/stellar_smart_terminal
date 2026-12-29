@@ -1012,9 +1012,8 @@ class ToolbarMixin:
         self.llm_config_btn.setIconSize(QSize(20, 20))
         self.llm_config_btn.setObjectName("llmConfigBtn")
         self.llm_config_btn.setToolTip(t("toolbar.llm_config_tooltip"))
-        # 图标按钮不吃全局 QPushButton 的文字 padding，跟随布局会比同行的
-        # 下拉框/齿轮高一截 —— 与齿轮按钮(32px)取齐，宽度略放到 40
-        self.llm_config_btn.setFixedSize(40, 32)
+        toolbar_icon_size = QSize(32, 32)
+        self.llm_config_btn.setFixedSize(toolbar_icon_size)
         self.llm_config_btn.setStyleSheet("""
             QPushButton {
                 background-color: #7c3aed;
@@ -1098,7 +1097,7 @@ class ToolbarMixin:
         self.toolbar_settings_btn.setIcon(_make_git_tool_icon('gear', '#eaeaea', 16))
         self.toolbar_settings_btn.setObjectName("toolbarSettingsBtn")
         self.toolbar_settings_btn.setToolTip(t("toolbar.settings_tooltip"))
-        self.toolbar_settings_btn.setFixedSize(32, 32)
+        self.toolbar_settings_btn.setFixedSize(toolbar_icon_size)
         self.toolbar_settings_btn.setStyleSheet("""
             QPushButton {
                 background-color: #3d3d5c;
@@ -1114,7 +1113,7 @@ class ToolbarMixin:
         self.phone_btn = QPushButton(self)
         self.phone_btn.hide()
         self.phone_btn.setObjectName("toolbarPhoneBtn")
-        self.phone_btn.setFixedSize(self.toolbar_settings_btn.size())
+        self.phone_btn.setFixedSize(toolbar_icon_size)
         self.phone_btn.setStyleSheet(self.toolbar_settings_btn.styleSheet())
         from mobile_terminal import popup_phone_menu, update_phone_button
         update_phone_button(self.phone_btn)

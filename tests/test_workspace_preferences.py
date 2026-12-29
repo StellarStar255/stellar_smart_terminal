@@ -333,6 +333,8 @@ class TestWorkspacePreferences(unittest.TestCase):
                     self.assertEqual(widgets[-3:], [w.llm_config_btn, w.phone_btn, w.toolbar_settings_btn])
                     self.assertEqual(widgets.count(w.llm_config_btn), 1)
                     self.assertEqual(widgets.count(w.phone_btn), 1)
+                    for button in widgets[-3:]:
+                        self.assertEqual((button.width(), button.height()), (32, 32))
                     self.assertEqual(w.phone_btn.toolTip(), t("toolbar.phone_share"))
                     self.assertEqual(w.phone_btn.accessibleName(), w.phone_btn.toolTip())
                     self.assertFalse(w.phone_btn.icon().isNull())
