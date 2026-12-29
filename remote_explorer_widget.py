@@ -4354,16 +4354,51 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
             return
         self._offer_connection_retry(sess, msg)
 
+    @staticmethod
+    def _connection_hint(error, *, disconnected=False):
+        text = error.casefold()
+        for key, hints in (
+            ("host_key", ("host key verification", "host key for ", "host identification has changed",
+                          "hostkey mismatch", "badhostkeyexception", "known_hosts")),
+            ("auth", ("authentication failed", "authentication required", "permission denied",
+                      "authentication methods", "authentication type", "too many authentication",
+                      "private key file is encrypted", "认证失败")),
+            ("timeout", ("timed out", "timeout", "超时")),
+            ("refused", ("connection refused", "actively refused")),
+            ("unreachable", ("unable to connect to port", "unreachable", "no route to host",
+                             "could not resolve hostname", "name or service not known",
+                             "nodename nor servname", "name resolution", "network is down")),
+        ):
+            if any(hint in text for hint in hints):
+                return t("remote.ssh_" + key)
+        return t("remote.ssh_lost" if disconnected else "notice.ssh")
+
+    def _connection_prompt(self, host, error, *, recovering=False, disconnected=False):
+        buttons = QMessageBox.StandardButton
+        if recovering:
+            title = t("remote.ssh_reconnect_failed_title")
+        elif disconnected:
+            title = t("remote.disconnected_title")
+        else:
+            title = t("remote.connect_failed_title")
+        if self._reconnect_dialog_open:
+            return buttons.Cancel
+        cause = error.removeprefix(f"{t('ssh.reconnect_failed')} ({host.alias})")
+        self._reconnect_dialog_open = True
+        try:
+            return QMessageBox.warning(
+                self, title, self._connection_hint(cause, disconnected=disconnected and not recovering),
+                buttons.Retry | buttons.Cancel, buttons.Retry, details=error,
+                subject=host.alias, action=t("remote.reconnect") if recovering or disconnected else None,
+            )
+        finally:
+            self._reconnect_dialog_open = False
+
     def _offer_connection_retry(self, sess, error, *, recovering=False):
         host = sess.host_config
         buttons = QMessageBox.StandardButton
         generation = self._top_level_gen
-        summary = error.strip().splitlines()[0][:160] if error.strip() else ''
-        reply = QMessageBox.warning(
-            self, t("remote.connect_failed_title"),
-            t("remote.connect_failed_msg", host=host.alias, error=summary) + "\n\n" + t("notice.ssh"),
-            buttons.Retry | buttons.Cancel, buttons.Cancel, details=error,
-        )
+        reply = self._connection_prompt(host, error, recovering=recovering)
         if (reply == buttons.Retry and not sip.isdeleted(self)
                 and self._top_level_gen == generation
                 and self._session is (sess if recovering else None)):
@@ -7521,7 +7556,7 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
         if not msg:
             return False
         low = msg.lower()
-        return any(h in low for h in self._DISCONNECT_HINTS)
+        return msg.startswith(t("ssh.reconnect_failed")) or any(h in low for h in self._DISCONNECT_HINTS)
 
     def _toast_error(self, msg: str):
         self.error_occurred.emit(msg)
@@ -7534,26 +7569,15 @@ class RemoteExplorerPanel(QWidget, explorer_common.TransferJobHost):
 
     def _prompt_reconnect(self, msg: str):
         """断线提示 + 一键重连。同一时刻只允许一个对话框存活。"""
-        self._reconnect_dialog_open = True
         host = self._last_connected_host
-        try:
-            box = QMessageBox(self)
-            box.setIcon(QMessageBox.Icon.Warning)
-            box.setWindowTitle(t("remote.disconnected_title"))
-            box.setText(t("remote.disconnected_msg",
-                          host=host.alias if host else "?", error=msg))
-            reconnect_btn = box.addButton(
-                t("remote.reconnect"), QMessageBox.ButtonRole.AcceptRole,
-            )
-            box.addButton(
-                t("paste.btn_cancel"), QMessageBox.ButtonRole.RejectRole,
-            )
-            box.setDefaultButton(reconnect_btn)
-            box.exec()
-            clicked = box.clickedButton()
-        finally:
-            self._reconnect_dialog_open = False
-        if clicked is reconnect_btn and host is not None:
+        if host is None:
+            return
+        session = self._session
+        generation = self._top_level_gen
+        reply = self._connection_prompt(
+            host, msg, recovering=msg.startswith(t("ssh.reconnect_failed")), disconnected=True)
+        if (reply == QMessageBox.StandardButton.Retry and not sip.isdeleted(self)
+                and self._session is session and self._top_level_gen == generation):
             self._reconnect_to(host)
 
     def _reconnect_to(self, host: HostConfig):

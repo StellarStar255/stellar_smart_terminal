@@ -670,3 +670,83 @@ def test_translated_standard_buttons_fit_model_settings_prompt(app, language):
     finally:
         box.reject()
         parent.deleteLater()
+
+
+@pytest.mark.parametrize('language', SUPPORTED_LANGUAGES)
+def test_remote_reconnect_prompt(app, language):
+    from remote_explorer_widget import RemoteExplorerPanel
+    set_language(language)
+    panel = RemoteExplorerPanel(theme={})
+    host = SimpleNamespace(alias='library-timeout-' + 'x' * 150 + '-west')
+    panel._last_connected_host = host
+    error = f"{t('ssh.reconnect_failed')} ({host.alias}): [Errno None] Unable to connect to port 22"
+    copied = []
+
+    def inspect(box):
+        box.show()
+        app.processEvents()
+        assert box.text() == t('remote.ssh_reconnect_failed_title')
+        assert box.informativeText().startswith('library-')
+        assert box.informativeText().endswith('-west\n\n' + t('remote.ssh_unreachable'))
+        assert box.defaultButton() == box.button(B.Retry)
+        assert box.defaultButton().text() == t('remote.reconnect')
+        assert box.escapeButton() == box.button(B.Cancel)
+        details = box.findChild(QPlainTextEdit)
+        toggle = next(b for b in box.findChildren(QPushButton) if b.isCheckable())
+        assert details.isHidden()
+        for expanded in (True, False, True):
+            toggle.click()
+            app.processEvents()
+            assert details.isVisible() == expanded
+            assert not toggle.geometry().intersects(box.button(B.Cancel).parentWidget().geometry())
+        copy = next(b for b in box.findChildren(QPushButton) if b.text() == t('explorer.copy'))
+        with patch.object(QApplication, 'clipboard', return_value=SimpleNamespace(setText=copied.append)):
+            copy.click()
+        assert copied == [error] and box.isVisible()
+        panel._toast_error(error)
+        QTest.keyClick(box, Qt.Key.Key_Escape)
+        return box.result()
+
+    with patch.object(MessageBox, 'exec', inspect), patch.object(panel, '_reconnect_to') as retry:
+        panel._toast_error(error)
+        retry.assert_not_called()
+    assert copied == [error] and not panel._reconnect_dialog_open
+    panel.deleteLater()
+
+
+@pytest.mark.parametrize('error,reason', [
+    ('Connection timed out', 'remote.ssh_timeout'),
+    ('Authentication failed', 'remote.ssh_auth'),
+    ('Host key verification failed', 'remote.ssh_host_key'),
+    ('Connection refused', 'remote.ssh_refused'),
+    ('No route to host', 'remote.ssh_unreachable'),
+    ('Unknown', 'notice.ssh'),
+])
+def test_remote_connection_reason(app, error, reason):
+    from remote_explorer_widget import RemoteExplorerPanel
+    assert RemoteExplorerPanel._connection_hint(error) == t(reason)
+
+
+@pytest.mark.parametrize('stale', [False, True])
+def test_remote_disconnect_return_targets_current_session(app, stale):
+    from remote_explorer_widget import RemoteExplorerPanel
+    panel = RemoteExplorerPanel(theme={})
+    host = panel._last_connected_host = SimpleNamespace(alias='library')
+
+    def confirm(box):
+        box.show()
+        app.processEvents()
+        assert box.text() == t('remote.disconnected_title')
+        assert box.informativeText() == 'library\n\n' + t('remote.ssh_lost')
+        if stale:
+            panel._top_level_gen += 1
+        QTest.keyClick(box, Qt.Key.Key_Return)
+        return box.result()
+
+    with patch.object(MessageBox, 'exec', confirm), patch.object(panel, '_reconnect_to') as retry:
+        panel._toast_error('Connection reset by peer')
+        if stale:
+            retry.assert_not_called()
+        else:
+            retry.assert_called_once_with(host)
+    panel.deleteLater()

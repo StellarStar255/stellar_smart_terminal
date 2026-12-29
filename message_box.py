@@ -27,6 +27,7 @@ class MessageBox(QMessageBox):
         self._paths = None
         self._path_view = None
         self._heading = ''
+        self._subject = ''
         self._danger = None
         self._labels = {}
         # Drop parent-owned modal prompts after callers have read clickedButton().
@@ -165,7 +166,17 @@ class MessageBox(QMessageBox):
             preview = '\n'.join(body.strip().splitlines()[:4])[:220].rstrip()
             body = preview + ('…' if len(preview) < len(body.strip()) else '')
             long = any(len(w) > 52 for w in body.split())
+        if self._subject:
+            # Dynamic host names stay plain text, including markup-like aliases.
+            subject = self.fontMetrics().elidedText(self._subject, Qt.TextElideMode.ElideMiddle, 315)
+            body = subject + '\n\n' + body
         self.setInformativeText('' if long else body)
+        if self._subject:
+            label = self.findChild(QLabel, 'qt_msgbox_informativelabel')
+            if label:
+                from html import escape
+                label.setToolTip(f"<qt>{escape(self._subject)}</qt>")
+                label.setMinimumWidth(min(340, int(self.screen().availableGeometry().width() * .6)))
         if not (long or self.task_html or self._details or self._paths):
             return
         grid = self.layout()
@@ -229,6 +240,27 @@ class MessageBox(QMessageBox):
                     panel.setFixedHeight(max(60, 160 - excess))
                 self._fit_content()
             toggle.toggled.connect(expand)
+            if self._subject:
+                def label_toggle(on):
+                    toggle.setText(('▾  ' if on else '▸  ') + self.details_label)
+                label_toggle(False)
+                toggle.toggled.connect(label_toggle)
+                toggle.setStyleSheet("QPushButton { background: transparent; border: none; padding: 5px 2px; }"
+                                     "QPushButton:hover, QPushButton:focus { text-decoration: underline; }")
+                panel.setMinimumWidth(0)
+                grid.addWidget(copy, row, 0, 1, grid.columnCount(), Qt.AlignmentFlag.AlignRight)
+                grid.addWidget(panel, row + 1, 0, 1, grid.columnCount())
+                # Keep the standard button box directly in QMessageBox's grid.
+                # Reserve both widths since these controls share the last row.
+                toggle.ensurePolished()
+                needed = toggle.sizeHint().width() + buttons.sizeHint().width() + 16
+                if label and needed <= self.screen().availableGeometry().width() - 120:
+                    label.setMinimumWidth(max(label.minimumWidth(), needed))
+                grid.addWidget(toggle, row + 2, 0, 1, grid.columnCount(), Qt.AlignmentFlag.AlignLeft)
+                if not label or needed > label.minimumWidth():
+                    row += 1
+                grid.addWidget(buttons, row + 2, 0, 1, grid.columnCount(), Qt.AlignmentFlag.AlignRight)
+                return
             grid.setRowMinimumHeight(row, toggle.sizeHint().height() + 8)
             grid.addWidget(toggle, row, 0, 1, grid.columnCount(), Qt.AlignmentFlag.AlignLeft)
             grid.addWidget(copy, row, 0, 1, grid.columnCount(), Qt.AlignmentFlag.AlignRight)
@@ -289,17 +321,20 @@ class MessageBox(QMessageBox):
 
     @classmethod
     def _ask(cls, icon, parent, title, text, buttons=B.Ok, default=B.NoButton, *,
-             action=None, danger=False, negative=None, details='', paths=None):
+             action=None, danger=False, negative=None, details='', paths=None,
+             subject=''):
         box = cls(parent)
         box.setWindowTitle(title)
         box._paths = paths
+        box._subject = subject
         box.setIcon(cls.Icon.NoIcon if paths else icon)
         box.setText(text)
         box.setStandardButtons(buttons)
         if default:
             box.setDefaultButton(default)
         if action:
-            box.action(action, danger=danger, button=B.Yes if buttons & B.Yes else B.Open)
+            target = B.Yes if buttons & B.Yes else B.Retry if buttons & B.Retry else B.Open
+            box.action(action, danger=danger, button=target)
         if negative:
             box.action(negative, danger=True, button=B.No)
         if details:
