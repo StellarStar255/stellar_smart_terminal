@@ -41,10 +41,13 @@ enum PhotoEncoder {
         let image = thumbnail(data, pixels: 2048)
         try Task.checkCancellation()
         guard let image else { throw CocoaError(.fileReadTooLarge) }
-        let jpeg = UIImage(cgImage: image).jpegData(compressionQuality: 0.92)
-        try Task.checkCancellation()
-        guard let jpeg, jpeg.count <= 4 * 1024 * 1024 else { throw CocoaError(.fileReadTooLarge) }
-        return jpeg
+        let source = UIImage(cgImage: image)
+        for quality: CGFloat in [0.92, 0.8, 0.68] {
+            let jpeg = autoreleasepool { source.jpegData(compressionQuality: quality) }
+            try Task.checkCancellation()
+            if let jpeg, !jpeg.isEmpty, jpeg.count <= 4 * 1024 * 1024 { return jpeg }
+        }
+        throw CocoaError(.fileReadTooLarge)
     }
 }
 

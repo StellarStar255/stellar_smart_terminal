@@ -94,6 +94,23 @@ extension Link {
         stage("PASS")
     }
 
+    private func checkDetailedPhoto() async {
+        // Deterministic RGB noise exceeds the upload limit at the first quality.
+        let n = 2048
+        let context = CGContext(data: nil, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n * 4,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        let pixels = context.data!.assumingMemoryBound(to: UInt32.self)
+        var seed: UInt32 = 13
+        for i in 0..<(n * n) {
+            seed = seed &* 1664525 &+ 1013904223
+            pixels[i] = seed >> 8
+        }
+        let png = UIImage(cgImage: context.makeImage()!).pngData()!
+        let jpeg = try! await PhotoEncoder.encode(png)
+        precondition(jpeg.count <= 4 * 1024 * 1024)
+        precondition(UIImage(data: jpeg)?.size == CGSize(width: n, height: n))
+    }
+
     private func checkStudioExport() async {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
@@ -785,6 +802,7 @@ extension Link {
         precondition(thumbnail?.width == 228 && thumbnail?.height == 114)
         stage("photo markup export")
         await checkStudioExport()
+        await checkDetailedPhoto()
         stage("cancel photo processing")
         let cancelled = Task { @MainActor in try await PhotoEncoder.encode(source) }
         cancelled.cancel()
@@ -1248,9 +1266,16 @@ extension Link {
         frozen = nil
         draft = "existing"
         type("Cedar\nNotes", to: target)
-        pasteSelection([photo], from: pickerSource)
+        pasteSelection([photo], from: pickerSource) { preconditionFailure("stale photo queued") }
         precondition(!sending && currentBatch == nil)
-        pasteSelection([photo, photo, photo], from: composerContext!)
+        let staleStudio = PhotoStudio.Request(origin: pickerSource, camera: false, destination: "Maple")
+        precondition(!staleStudio.matches(composerContext!))
+        var enqueued = 0
+        pasteSelection([photo, photo, photo], from: composerContext!) {
+            precondition(self.currentBatch?.remaining.count == 3)
+            enqueued += 1
+        }
+        precondition(enqueued == 1)
         await until { !self.sending }
         precondition(currentBatch?.completed == 1 && currentBatch?.remaining.count == 2)
         precondition(pastedPhotos.map(\.data) == [photo])
@@ -1364,6 +1389,7 @@ extension Link {
         frozen = nil
         precondition(!newOutput && screen == latest && screen != snapshot)
         stage("foreground recovery")
+        let studio = PhotoStudio.Request(origin: composerContext!, camera: true, destination: "Maple")
         for _ in 0..<5 {
             frozen = screen
             let pause = frozen
@@ -1375,12 +1401,14 @@ extension Link {
             foreground()
             await until { self.control && self.socket === previous }
             precondition(frozen == pause && readingAnchor == point && draft == "unfinished")
+            precondition(studio.origin != composerContext && studio.matches(composerContext!))
             background()
             suspension = .parked(.now.advanced(by: .seconds(-31)))
             foreground()
             precondition(reconnectPreview == pause.map { String($0.suffix(6000)) } && !control)
             await until { self.control && self.target == original }
             precondition(socket !== previous && draft == "unfinished" && restoredPane && frozen == pause && readingAnchor == point)
+            precondition(studio.matches(composerContext!))
             frozen = nil
         }
         precondition(retryPhoto == photo && !sentImage)

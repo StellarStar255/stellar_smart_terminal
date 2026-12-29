@@ -153,6 +153,16 @@ struct PhotoStudio: View {
         let origin: Link.ComposerContext
         let camera: Bool
         let destination: String
+
+        // A new tap may renew the menu epoch. Across sockets require a stable,
+        // authenticated session, even if the pane ID has been reused.
+        func matches(_ current: Link.ComposerContext) -> Bool {
+            let old = origin.menu, new = current.menu
+            guard current.key == origin.key, old.target == new.target,
+                  old.pin == new.pin, old.session == new.session else { return false }
+            return old.connection == new.connection ||
+                (origin.key.persistent && old.pin?.isEmpty == false && old.session?.isEmpty == false)
+        }
     }
 
     let request: Request
@@ -171,13 +181,21 @@ struct PhotoStudio: View {
     @State private var failure = ""
     @State private var discard = false
     @State private var removing = false
-    @State private var exporting = false
+    @State private var exportOrigin: Link.ComposerContext?
+    @State private var awaitingInput = false
+    private var exporting: Bool { exportOrigin != nil || awaitingInput }
     @State private var importing = false
     private let limit = 6
 
-    private var ready: Bool {
-        link.composerContext == request.origin && link.acceptsPhotos && link.retryPhoto == nil &&
-            !link.inputBlocked && link.frozen == nil
+    private var destination: Link.ComposerContext? {
+        guard let current = link.composerContext, request.matches(current),
+              link.acceptsPhotos, link.retryPhoto == nil, !link.inputBlocked, link.frozen == nil else { return nil }
+        return current
+    }
+
+    private func inputFailed() {
+        awaitingInput = false
+        failure = link.error.isEmpty ? "未获得输入权限，请核对终端后重试" : link.error
     }
 
     private func append(_ jpeg: Data) {
@@ -193,9 +211,9 @@ struct PhotoStudio: View {
                 Text("图片标注").font(.headline)
                 Text(request.destination).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             }.frame(maxWidth: .infinity)
-            Button("发送 (\(items.count))") { exporting = true }
+            Button("发送 (\(items.count))") { exportOrigin = destination }
                 .buttonStyle(.borderedProminent).tint(Ink.amber).foregroundStyle(.black)
-                .disabled(items.isEmpty || !ready || importing)
+                .disabled(items.isEmpty || destination == nil || importing)
         }.padding(.horizontal, 12)
     }
 
@@ -287,7 +305,7 @@ struct PhotoStudio: View {
     var body: some View {
         VStack(spacing: 6) {
             header
-            if !ready { Text("原终端或权限已变化，暂时无法发送").font(.caption).foregroundStyle(Ink.amber) }
+            if destination == nil && !exporting { Text("原终端或权限已变化，暂时无法发送").font(.caption).foregroundStyle(Ink.amber) }
             if height == .compact {
                 HStack { board; controls.frame(width: 300) }
             } else {
@@ -300,7 +318,12 @@ struct PhotoStudio: View {
         .preferredColorScheme(.dark).tint(Ink.amber)
         .overlay {
             if importing || exporting {
-                ProgressView(exporting ? "正在合成标注…" : "正在读取图片…").padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+                VStack {
+                    ProgressView(awaitingInput ? "正在获取输入权限…" : exporting ? "正在合成标注…" : "正在读取图片…")
+                    if importing {
+                        Button("取消读取") { selection = []; importing = false }
+                    }
+                }.padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
             }
         }
         .onAppear {
@@ -316,25 +339,34 @@ struct PhotoStudio: View {
         .task(id: picker ? [] : selection) {
             guard !picker, !selection.isEmpty else { return }
             importing = true
-            defer { importing = false; selection = [] }
+            defer { if !Task.isCancelled { importing = false; selection = [] } }
             do {
                 var prepared = [Data]()
                 for item in selection {
                     guard let data = try await item.loadTransferable(type: Data.self) else { throw CocoaError(.fileReadCorruptFile) }
+                    try Task.checkCancellation()
                     prepared.append(try await PhotoEncoder.encode(data))
                 }
                 try Task.checkCancellation()
                 prepared.forEach(append)
             } catch { if !Task.isCancelled { failure = "读取图片失败，请重新选择" } }
         }
-        .task(id: exporting) {
-            guard exporting else { return }
-            defer { exporting = false }
+        .onChange(of: link.sending) { _, sending in
+            if awaitingInput && !sending { inputFailed() }
+        }
+        .task(id: exportOrigin) {
+            guard let origin = exportOrigin else { return }
+            defer { exportOrigin = nil }
             do {
                 let images = try await StudioPhoto.prepare(items)
-                guard !Task.isCancelled, ready else { return }
-                link.pasteSelection(images, from: request.origin)
-                if link.error.isEmpty || link.sending { dismiss() } else { failure = link.error }
+                guard !Task.isCancelled else { return }
+                guard destination == origin else { failure = "终端状态已变化，请核对后重新发送"; return }
+                awaitingInput = true
+                link.pasteSelection(images, from: origin) {
+                    awaitingInput = false
+                    dismiss()
+                }
+                if awaitingInput && !link.sending { inputFailed() }
             } catch { if !Task.isCancelled { failure = "无法生成图片，请减少标注或更换图片" } }
         }
         .confirmationDialog("放弃本次图片和标注？", isPresented: $discard, titleVisibility: .visible) {

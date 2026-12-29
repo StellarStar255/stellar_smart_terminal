@@ -115,6 +115,40 @@ class TestMenuBar(unittest.TestCase):
                         item = getattr(win, name) if pinned else win._toolbar_actions[name]
                         self.assertEqual(item.isVisible(), visible)
 
+    def test_image_options_visibility_preserves_paste_preferences(self):
+        from toolbar_manager import ToolbarManagerDialog
+
+        prefs = {'image_prefix_enabled': True, 'image_save_local': False}
+        with mock.patch('app_config.read_config', return_value=prefs):
+            win = self.mw.MainWindow()
+        win._force_closing = True
+        self.addCleanup(win.close)
+        win.show()
+        names = ('image_prefix_checkbox', 'image_local_checkbox')
+        dialog = ToolbarManagerDialog(parent=win)
+        for name in names:
+            self.assertFalse(dialog.toggle_items[name].isChecked())
+            self.assertTrue(getattr(win, name).isHidden())
+            dialog.toggle_items[name].setChecked(True)
+        saved = dialog.get_config()
+        dialog._reset_to_default()
+        partial = {'visible_buttons': {names[1]: True}}
+        for pinned in (True, False):
+            win._pin_toolbar_row2 = pinned
+            for config, expected in ((saved, (True, True)), (partial, (False, True)),
+                                     (dialog.get_config(), (False, False))):
+                with self.subTest(pinned=pinned, expected=expected):
+                    win.toolbar_config = config
+                    win._relayout_toolbars()
+                    self.app.processEvents()
+                    for name, visible in zip(names, expected):
+                        item = getattr(win, name) if pinned else win._toolbar_actions[name]
+                        self.assertEqual(item.isVisible(), visible)
+                    self.assertTrue(win.image_prefix_checkbox.isChecked())
+                    self.assertFalse(win.image_local_checkbox.isChecked())
+                    self.assertTrue(win.terminal.image_prefix_enabled)
+                    self.assertFalse(win.terminal.image_save_local)
+
     def test_saving_another_window_preserves_toolbar_choice(self):
         import tempfile
         from pathlib import Path

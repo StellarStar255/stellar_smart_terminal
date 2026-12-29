@@ -22,6 +22,8 @@ private final class ShotSession: NSObject, ObservableObject, AVCapturePhotoCaptu
             return
         }
         guard !Task.isCancelled else { return }
+        denied = false
+        message = ""
         guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
               let input = try? AVCaptureDeviceInput(device: device) else {
             message = "相机不可用，请使用相册添加图片"
@@ -124,6 +126,8 @@ struct BatchCamera: View {
     let append: (Data) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var phase
+    @State private var retry = 0
     @StateObject private var camera = ShotSession()
 
     var body: some View {
@@ -170,7 +174,12 @@ struct BatchCamera: View {
             }.padding(.horizontal, 24)
         }
         .padding(.vertical, 8).background(Color.black.ignoresSafeArea()).tint(Ink.amber)
-        .task { await camera.start() }
+        .task(id: retry) { await camera.start() }
+        .onChange(of: phase) { _, phase in
+            if phase == .active && camera.denied && AVCaptureDevice.authorizationStatus(for: .video) == .authorized {
+                retry += 1
+            }
+        }
         .onDisappear { camera.stop() }
     }
 }

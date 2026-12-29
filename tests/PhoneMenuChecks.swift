@@ -597,6 +597,47 @@ final class MenuTests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Received 6"].exists)
     }
 
+    func testPhotoStudioBackgroundAndRotation() {
+        let app = launch(["-PhotoStudio", "-RejectFirst"])
+        app.buttons["更多输入方式"].firstMatch.tap()
+        item("拍照", in: app).tap()
+        let shutter = app.buttons["拍摄"].firstMatch
+        XCTAssertTrue(shutter.waitForExistence(timeout: 6))
+        shutter.tap()
+        app.buttons["标注"].firstMatch.tap()
+        let board = app.images["图片标注区域"].firstMatch
+        XCTAssertTrue(board.waitForExistence(timeout: 5))
+        board.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.9))
+            .press(forDuration: 0.1, thenDragTo: board.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.2)))
+        let send = app.buttons["发送 (1)"].firstMatch
+        XCTAssertTrue(send.isEnabled)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        // Orientation notifications can precede the end of the rotation animation.
+        let undo = app.buttons["撤销"].firstMatch
+        let landscape = NSPredicate { _, _ in
+            let frame = app.frame
+            return frame.width > frame.height && frame.contains(send.frame) &&
+                send.isHittable && board.isHittable && undo.isHittable
+        }
+        let visible = XCTNSPredicateExpectation(predicate: landscape, object: app)
+        XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 3), .completed)
+        XCUIDevice.shared.orientation = .portrait
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(board.waitForExistence(timeout: 6))
+        XCTAssertFalse(app.staticTexts["Received 1"].exists)
+        XCTAssertTrue(app.buttons["撤销"].firstMatch.isEnabled)
+        XCTAssertTrue(send.isEnabled)
+        send.tap()
+        XCTAssertTrue(app.alerts["图片处理失败"].waitForExistence(timeout: 4))
+        app.alerts.buttons["好"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["撤销"].firstMatch.isEnabled)
+        XCTAssertFalse(app.staticTexts["Received 1"].exists)
+        send.tap()
+        XCTAssertTrue(app.staticTexts["Received 1"].waitForExistence(timeout: 4))
+    }
+
     func testGalleryPendingFrame() {
         let app = launch(["-Gallery", "-PendingFrame"])
         let first = app.images["输入区图片 1"].firstMatch

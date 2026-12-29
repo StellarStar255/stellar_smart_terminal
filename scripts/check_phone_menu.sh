@@ -326,9 +326,28 @@ p.write_text(s)
 p = Path("TerminalPhone/Link.swift")
 s = p.read_text().replace("        guard acceptsSelection(origin) else { return }", """        guard acceptsSelection(origin) else { return }
         if ProcessInfo.processInfo.arguments.contains("-PhotoStudio") {
+            if ProcessInfo.processInfo.arguments.contains("-RejectFirst"), error.isEmpty {
+                sending = true
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(400))
+                    self.error = "输入状态已变化，未发送，请核对终端"
+                    self.sending = false
+                }
+                return
+            }
+            error = ""
             delivery = "Received " + String(images.count)
+            queued?()
             return
         }""")
+# Mirror warm suspension in this socketless test app.
+s = s.replace("    func background() {", """    func background() {
+        if ProcessInfo.processInfo.arguments.contains("-PhotoStudio") {
+            menuEpoch &+= 1
+            objectWillChange.send()
+            return
+        }
+""")
 p.write_text(s)
 PY
 xcodegen generate

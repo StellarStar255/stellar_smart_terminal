@@ -3890,7 +3890,7 @@ final class Link: ObservableObject {
         transmit(data, on: ws, binary: false)
     }
 
-    func pasteSelection(_ images: [Data], from origin: ComposerContext) {
+    func pasteSelection(_ images: [Data], from origin: ComposerContext, queued: (() -> Void)? = nil) {
         guard acceptsSelection(origin) else { return }
         // A fresh selection on a blank prompt starts a new set, even if an
         // earlier receipt was never echoed before the line was cleared.
@@ -3898,17 +3898,18 @@ final class Link: ObservableObject {
            TerminalSurface.Surface.composerMarkers(in: screen, cursor: cursor)?.ranges.isEmpty == true {
             finishPhotoInput()
         }
-        sendPhotos(images, to: origin.menu.target, key: origin.key)
+        sendPhotos(images, to: origin.menu.target, key: origin.key, queued: queued)
     }
 
-    func sendPhotos(_ images: [Data], to destination: String, key: DraftKey, oneOnly: Bool = false) {
+    func sendPhotos(_ images: [Data], to destination: String, key: DraftKey, oneOnly: Bool = false,
+                    queued: (() -> Void)? = nil) {
         guard suspension == nil, !sending, key == composerDestination, destination == target, frozen == nil, !inputBlocked, acceptsPhotos,
               target.utf8.count == 24, !images.isEmpty, images.count <= 6 else {
             error = "目标或权限已变化，请重新检查图片"
             return
         }
         if inputBusy {
-            claimInput { $0.sendPhotos(images, to: destination, key: key, oneOnly: oneOnly) }
+            claimInput { $0.sendPhotos(images, to: destination, key: key, oneOnly: oneOnly, queued: queued) }
             return
         }
         if let old = batches[key] {
@@ -3927,6 +3928,7 @@ final class Link: ObservableObject {
         photoTarget = destination
         sentImage = false
         error = ""
+        queued?()
         sendNextPhoto()
     }
 

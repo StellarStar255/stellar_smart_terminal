@@ -421,8 +421,8 @@ class ToolbarManagerDialog(QDialog):
         ("command_palette", "命令搜索框", True, "预设与控制"),
 
         # 第二组：选项
-        ("image_prefix_checkbox", "图片加@前缀", True, "选项"),
-        ("image_local_checkbox", "图片存工作目录", True, "选项"),
+        ("image_prefix_checkbox", "图片加@前缀", False, "选项"),
+        ("image_local_checkbox", "图片存工作目录", False, "选项"),
         ("window_nav_checkbox", "窗口快速导航", True, "选项"),
 
         # 第三组：操作（图片默认紧跟清屏之后）

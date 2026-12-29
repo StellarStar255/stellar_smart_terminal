@@ -458,6 +458,8 @@ class TestWorkspacePreferences(unittest.TestCase):
         from PyQt6.QtWidgets import QToolButton
 
         w = self.windows[0]
+        w.toolbar_config = {'visible_buttons': {'image_prefix_checkbox': True}}
+        w._apply_toolbar_config(w.toolbar_config)
         self.addCleanup(QCursor.setPos, QCursor.pos())
         self.windows[1].hide()
         w._set_full_height_sidebar(True)
