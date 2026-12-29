@@ -1540,9 +1540,8 @@ def test_read_only_directory_keeps_original_entry(file_sessions, tmp_path, backe
         tmp_path.chmod(0o755)
 
 
-@pytest.mark.parametrize('persistent,stop', [(False, False), (True, False), (False, True)],
-                         ids=['shell', 'tmux', 'stop'])
-def test_terminal_reconnect_after_transport_loss(local_ssh, qt_app, monkeypatch, persistent, stop):
+@pytest.mark.parametrize('mode', ['shell', 'tmux', 'stop', 'shared', 'pause', 'cancel', 'logout'])
+def test_terminal_reconnect_after_transport_loss(local_ssh, qt_app, monkeypatch, mode):
     """Sever a loopback relay. Only tmux should retain the original shell."""
     import select
     from dataclasses import replace
@@ -1550,12 +1549,15 @@ def test_terminal_reconnect_after_transport_loss(local_ssh, qt_app, monkeypatch,
     import ssh_recovery
     from terminal_widget import TerminalWidget
 
+    persistent = mode == 'tmux'
     tmux = shutil.which('tmux')
     if persistent and not tmux:
         pytest.skip('Requires tmux')
     h = local_ssh
     sockets = []
     blackhole = threading.Event()
+    resume = threading.Event()
+    resume.set()
 
     class Relay(socketserver.BaseRequestHandler):
         def handle(self):
@@ -1563,6 +1565,10 @@ def test_terminal_reconnect_after_transport_loss(local_ssh, qt_app, monkeypatch,
             if len(sockets) == 2:
                 # The network has not recovered yet on the first retry.
                 self.request.recv(512)
+                if mode == 'cancel':
+                    # Accept TCP but never send a server banner.
+                    self.request.settimeout(10)
+                    self.request.recv(512)
                 return
             with socket.create_connection(('127.0.0.1', h.cfg.port)) as dest:
                 try:
@@ -1573,6 +1579,8 @@ def test_terminal_reconnect_after_transport_loss(local_ssh, qt_app, monkeypatch,
                         for src in incoming:
                             chunk = src.recv(65536)
                             if not chunk:
+                                return
+                            if not resume.wait(12):
                                 return
                             if self.request is sockets[0] and blackhole.is_set():
                                 continue
@@ -1587,7 +1595,7 @@ def test_terminal_reconnect_after_transport_loss(local_ssh, qt_app, monkeypatch,
         assert predicate(), (len(sockets), recovery.message, recovery.connected, recovery.block_input)
 
     def probe(filename):
-        path = h.directory / filename
+        path = h.directory / f'{mode}-{filename}'
         term.send_text(f'echo $$ > {shlex.quote(str(path))}\r')
         wait(lambda: path.exists() and path.stat().st_size > 0)
         return path.read_text().strip()
@@ -1615,15 +1623,58 @@ def test_terminal_reconnect_after_transport_loss(local_ssh, qt_app, monkeypatch,
         host = replace(h.cfg, alias='studio@localhost', port=server.server_address[1],
                        identity_file=str(h.directory / 'client_key'))
         recovery = ssh_recovery.SSHRecovery(term, host, str(h.directory), True, persistent)
+        master = peer = None
         try:
+            if mode in ('shared', 'logout'):
+                ctl = ssh_control.control_path_for(host)
+                args = ssh_control._master_args(host, ctl, 'no', batch=True, qos='ef')
+                args.remove('-f')
+                args[1:1] = ['-o', f'UserKnownHostsFile={h.directory / "relay_hosts"}']
+                master = subprocess.Popen(args, stdin=subprocess.DEVNULL)
+                wait(lambda: ssh_control.master_socket_exists(host))
             recovery.launch()
             wait(lambda: recovery.connected and term.is_running())
             if persistent:
                 assert os.path.exists(sock), 'SSH readiness preceded tmux startup'
-            pid = probe(f'before-{persistent}')
+            pid = probe('before')
+            if mode == 'logout':
+                assert ssh_control.master_exit(host)
+                wait(lambda: not term.is_running())
+                QTest.qWait(2300)
+                assert term._ssh_recovery is None and len(sockets) == 1
+                return
+            if mode == 'pause':
+                resume.clear()
+                term.send_text('echo $$ > paused-shell\r')
+                QTest.qWait(6100)
+                paused = h.directory / 'paused-shell'
+                assert not paused.exists()
+                resume.set()
+                wait(lambda: paused.exists() and paused.stat().st_size > 0)
+                assert paused.read_text().strip() == pid and len(sockets) == 1
+                term.send_text('exit\r')
+                wait(lambda: term._ssh_recovery is None)
+                return
+            if mode == 'cancel':
+                sockets[0].shutdown(socket.SHUT_RDWR)
+                wait(lambda: len(sockets) == 2 and recovery.watchdog.isActive())
+                started = time.monotonic()
+                recovery.cancel.click()
+                assert time.monotonic() - started < 1
+                assert not term.is_running() and term._ssh_recovery is None
+                QTest.qWait(2300)
+                assert len(sockets) == 2
+                return
+            if mode == 'shared':
+                peer = TerminalWidget()
+                peer.show()
+                sibling = ssh_recovery.SSHRecovery(peer, host, str(h.directory), True, False)
+                sibling.launch()
+                wait(lambda: sibling.connected and peer.is_running())
+                assert len(sockets) == 1
             # A network change can strand only the old TCP stream, without FIN/RST.
             blackhole.set()
-            if stop:
+            if mode == 'stop':
                 term.send_text('exit\r')
                 QTest.qWait(100)
                 assert term.is_running()
@@ -1635,9 +1686,13 @@ def test_terminal_reconnect_after_transport_loss(local_ssh, qt_app, monkeypatch,
                 assert len(sockets) == 1
                 return
             wait(recovery.timer.isActive, timeout=26)
+            if peer is not None:
+                wait(sibling.timer.isActive)
+                sibling.cancel.click()
+                assert not peer.is_running() and peer._ssh_recovery is None
             term.send_text('echo unexpected > bad-replay\r')
             wait(lambda: len(sockets) == 3 and recovery.connected and not recovery.block_input)
-            resumed = probe(f'after-{persistent}')
+            resumed = probe('after')
             assert (resumed == pid) == persistent
             # A second outage in the same pane must get a fresh retry budget.
             sockets[-1].shutdown(socket.SHUT_RDWR)
@@ -1645,15 +1700,22 @@ def test_terminal_reconnect_after_transport_loss(local_ssh, qt_app, monkeypatch,
             assert recovery.attempt == 1
             term.send_text('echo unexpected > bad-replay\r')
             wait(lambda: len(sockets) == 4 and recovery.connected and not recovery.block_input)
-            assert (probe(f'again-{persistent}') == resumed) == persistent
+            assert (probe('again') == resumed) == persistent
             assert recovery.attempt == 0
             assert not (h.directory / 'bad-replay').exists()
             term.send_text('exit\r')
             wait(lambda: term._ssh_recovery is None)
             assert not term.is_running()
         finally:
+            resume.set()
             term.cleanup()
             term.deleteLater()
+            if peer is not None:
+                peer.cleanup()
+                peer.deleteLater()
+            if master is not None:
+                master.terminate()
+                master.wait(timeout=3)
             server.shutdown()
             thread.join(timeout=2)
             if persistent and os.path.exists(sock):

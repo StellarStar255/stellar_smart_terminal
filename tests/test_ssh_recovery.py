@@ -350,3 +350,63 @@ def test_crlf_transport_diagnostic_followed_by_close_notice(pane, reset):
     pane._backend.on_output(sr._READY)
     pane._backend.end(b'Connection to studio closed by remote host.\r\r\nConnection to studio closed.\r\r\n' + reset)
     assert recovery.timer.isActive()
+
+
+@pytest.mark.parametrize('master_present,ready,auto,expected', [
+    (True, True, True, 'review'),
+    (False, False, True, 'review'),
+    (False, True, False, 'offline'),
+    (False, True, True, 'retry'),
+])
+def test_shared_close_requires_lost_master_after_login(
+        pane, tmp_path, monkeypatch, master_present, ready, auto, expected):
+    recovery = pane._ssh_recovery
+    recovery.auto = auto
+    path = tmp_path / 'control'
+    path.touch()
+    monkeypatch.setattr('ssh_control.is_supported', lambda: True)
+    monkeypatch.setattr('ssh_control.master_socket_exists', lambda host: path.exists())
+    monkeypatch.setattr('ssh_control.control_path_for', lambda host: str(path))
+    pane._backend.end(b'unknown failure')
+    recovery.retry.click()
+    if ready:
+        pane._backend.on_output(sr._READY)
+    if not master_present:
+        path.unlink()
+    pane._backend.end(b'\r\n\x1b[0mstudio> Shared connection to studio closed.\r\r\n')
+    assert recovery.message == expected
+    assert recovery.timer.isActive() == (expected == 'retry')
+    if expected == 'retry':
+        recovery.retry.click()
+        pane._backend.on_output(sr._READY)
+        pane._backend.end(b'Shared connection to studio closed.\r\n')
+        assert recovery.message == 'review'
+
+
+def test_shared_exit_does_not_reuse_remote_output_as_diagnostic(pane, tmp_path):
+    recovery = pane._ssh_recovery
+    path = tmp_path / 'control'
+    path.touch()
+    from ssh_control import master_exit_marker
+    recovery.control_path = str(path)
+    recovery.master_exit = master_exit_marker(str(path))
+    pane._backend.on_output(sr._READY + b'\r\nlast job: broken pipe\r\n')
+    pane._backend.end(b'Shared connection to studio closed.\r\n')
+    assert not recovery.timer.isActive()
+
+
+def test_master_exit_marker_tracks_only_successful_shutdown(host, tmp_path, monkeypatch):
+    import ssh_control
+    ctl = str(tmp_path / 'control')
+    monkeypatch.setattr(ssh_control, 'is_supported', lambda: True)
+    monkeypatch.setattr(ssh_control, 'control_path_for', lambda host: ctl)
+    marker = ssh_control.master_exit_marker(ctl)
+    run = Mock(return_value=Mock(returncode=1))
+    monkeypatch.setattr(ssh_control.subprocess, 'run', run)
+    assert not ssh_control.master_exit(host)
+    assert not marker.is_set()
+    assert ssh_control.master_exit_marker(ctl) is marker
+    run.return_value.returncode = 0
+    assert ssh_control.master_exit(host)
+    assert marker.is_set()
+    assert not ssh_control.master_exit_marker(ctl).is_set()

@@ -36,6 +36,7 @@ import tempfile
 import threading
 import time
 import uuid
+import weakref
 from concurrent.futures import Future, ThreadPoolExecutor
 from types import SimpleNamespace
 from typing import Callable, Optional
@@ -534,6 +535,17 @@ def master_alive(cfg: HostConfig) -> bool:
         return False
 
 
+# Multiplexed clients get identical exit notices for timeout and -O exit.
+# Share one marker across current panes, without keeping closed panes alive.
+_exit_markers = weakref.WeakValueDictionary()
+_exit_lock = threading.Lock()
+
+
+def master_exit_marker(ctl: str) -> threading.Event:
+    with _exit_lock:
+        return _exit_markers.setdefault(ctl, threading.Event())
+
+
 def master_exit(cfg: HostConfig) -> bool:
     """关掉主连接（ssh -O exit）。下次操作需要重新 MFA 登录。"""
     if not is_supported():
@@ -541,16 +553,26 @@ def master_exit(cfg: HostConfig) -> bool:
     ctl = control_path_for(cfg)
     if not ctl:
         return False
+    # Mark before launching ssh: the clients can exit before -O returns.
+    marker = master_exit_marker(ctl)
+    marker.set()
     try:
         proc = subprocess.run(
             ["ssh", "-O", "exit", "-o", f"ControlPath={ctl}", ssh_target(cfg)],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL, timeout=8,
         )
-        return proc.returncode == 0
+        success = proc.returncode == 0
     except Exception:
         logger.debug("master_exit failed", exc_info=True)
-        return False
+        success = False
+    with _exit_lock:
+        if _exit_markers.get(ctl) is marker:
+            if success:
+                del _exit_markers[ctl]
+            else:
+                marker.clear()
+    return success
 
 
 _MASTER_PID_RE = re.compile(r"pid=(\d+)")

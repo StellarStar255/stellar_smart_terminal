@@ -109,6 +109,8 @@ class SSHRecovery(QFrame):
         self.attempt = 0
         self.tail = b''
         self.connected = False
+        self.control_path = None
+        self.master_exit = None
         self.block_input = False
         self.message = ''
         self.deadline = None
@@ -151,6 +153,12 @@ class SSHRecovery(QFrame):
         self.hide()
         self.message = ''
         args = command(self.host, self.directory, self.session, self.attach, automatic)
+        self.control_path = next((arg.partition('=')[2] for arg in args
+                                  if arg.startswith('ControlPath=')), None)
+        self.master_exit = None
+        if self.control_path:
+            from ssh_control import master_exit_marker
+            self.master_exit = master_exit_marker(self.control_path)
         if automatic:
             self._show('connecting')
             self.watchdog.start(30000)
@@ -198,10 +206,20 @@ class SSHRecovery(QFrame):
             # Normalize CR CR LF and strip controls before picking the last line.
             plain = strip_ansi(tail.decode('utf-8', 'replace').replace('\r', '\n')).encode()
             lines = [line.strip() for line in plain.splitlines() if line.strip()]
-            if lines and re.fullmatch(rb'(?:Shared )?[Cc]onnection to .+ closed\.', lines[-1]):
-                lines.pop()
-            diagnostic = lines[-1] if lines else b''
-            if (not self.connected and _PERMANENT.search(tail)) or not _NETWORK.search(diagnostic):
+            # Only the master prints the timeout. Its clients get just a close
+            # notice, often appended directly to a prompt without a newline.
+            # A remote shell can also exit 255 while its master is still live.
+            if lines and re.search(rb'Shared connection to .+ closed\.$', lines[-1]):
+                if self.master_exit is not None and self.master_exit.is_set():
+                    self.dispose()
+                    return False
+                network_failure = (self.connected and self.control_path is not None
+                                   and not os.path.exists(self.control_path))
+            else:
+                if lines and re.fullmatch(rb'[Cc]onnection to .+ closed\.', lines[-1]):
+                    lines.pop()
+                network_failure = lines and _NETWORK.search(lines[-1])
+            if not network_failure or (not self.connected and _PERMANENT.search(tail)):
                 self._show('review')
             elif self.auto and self.attempt < len(_DELAYS):
                 self.deadline = time.monotonic() + _DELAYS[self.attempt]
