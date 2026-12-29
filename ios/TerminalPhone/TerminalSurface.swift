@@ -898,7 +898,10 @@ enum TerminalGrid {
                 let delta: CGFloat
                 if let cached = adjustments[scale]?[c] { delta = cached }
                 else {
-                    delta = CGFloat(cells(c)) * cell - (String(c) as NSString).size(withAttributes: [.font: face]).width
+                    // Measuring punctuation alone lets iOS trim it at a line edge.
+                    // Use the same explicit tracking as the grid, away from both edges.
+                    let span = ("M\(c)M" as NSString).size(withAttributes: [.font: face, .kern: 0]).width
+                    delta = CGFloat(cells(c) + 2) * cell - span
                     adjustments[scale, default: [:]][c] = delta
                 }
                 if abs(delta) > 0.001 {

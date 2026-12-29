@@ -288,6 +288,37 @@ extension Link {
         precondition(sample.reminderBadge.signal == nil && sample.attentionPanes.isEmpty)
     }
 
+    private func checkTableColumns(_ surface: TerminalSurface.Surface) {
+        func field(_ text: String, _ width: Int) -> String {
+            let used = text.reduce(0) { $0 + TerminalGrid.cells($1) }
+            return text + String(repeating: " ", count: width - used)
+        }
+        let rule = "  " + [26, 20, 10].map { String(repeating: "─", count: $0) }.joined(separator: "  ")
+        let entries = [("Region", "Season", "Open"), ("东区、西区、南区", "早春，雨季", "✅"),
+                       ("North", "May", "✅"), ("花园（南门）", "周日。", "⚠️"), ("「湖畔」", "晴：午后", "🌤️")]
+        let rows = entries.map { "   " + field($0.0, 28) + field($0.1, 22) + $0.2 }
+        let table = rows.flatMap { [$0, rule] }.joined(separator: "\n")
+        for (size, width): (CGFloat, CGFloat) in [(11, 365), (14, 365), (14, 640)] {
+            surface.frame.size.width = width
+            surface.render(table, cursor: nil, size: size, holdCaret: false, width: width)
+            surface.layoutIfNeeded()
+            let block = surface.subviews.compactMap { $0 as? TerminalBlock }.first
+            let view = block?.label ?? surface.output
+            precondition(view.text == table)
+            view.layoutManager.ensureLayout(for: view.textContainer)
+            for column in [1, 2] {
+                let positions = entries.enumerated().map { i, entry -> CGFloat in
+                    let line = (table as NSString).range(of: rows[i])
+                    let value = column == 1 ? entry.1 : entry.2
+                    let index = (table as NSString).range(of: value, options: [], range: line).location
+                    let pos = view.position(from: view.beginningOfDocument, offset: index)!
+                    return view.caretRect(for: pos).minX
+                }
+                precondition(positions.max()! - positions.min()! < 0.6)
+            }
+        }
+    }
+
     private func checkNarrowReader(_ surface: TerminalSurface.Surface) {
         let divider = String(repeating: "─", count: 32) + "  " + String(repeating: "─", count: 18)
         let pair = "月亮🌙" + String(repeating: " ", count: 28) + "周末开放"
@@ -862,6 +893,8 @@ extension Link {
                 precondition(positions.max()! - positions.min()! < 0.6)
             }
         }
+        stage("mixed punctuation in three-column tables")
+        checkTableColumns(surface)
         stage("natural prose and structured output")
         let sentence = String(repeating: "春日花园", count: 6) + "。"
         for available: CGFloat in [365, 290, 145, 365] {
