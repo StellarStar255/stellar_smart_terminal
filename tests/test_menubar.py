@@ -149,6 +149,41 @@ class TestMenuBar(unittest.TestCase):
                     self.assertTrue(win.terminal.image_prefix_enabled)
                     self.assertFalse(win.terminal.image_save_local)
 
+    def test_toolbar_upgrade_and_restart_preserve_explicit_choices(self):
+        import tempfile
+        from pathlib import Path
+        import app_config
+        from toolbar_manager import ToolbarManagerDialog
+
+        with tempfile.TemporaryDirectory() as directory, mock.patch(
+                'app_config.get_config_path', return_value=Path(directory) / 'settings.json'):
+            app_config.update_config({
+                'image_prefix_enabled': True, 'image_save_local': False,
+                'toolbar_config': {'visible_buttons': {'image_local_checkbox': True, 'close_tab_btn': True}},
+            })
+            for first in (True, False):
+                win = self.mw.MainWindow()
+                win._force_closing = True
+                try:
+                    win.show()
+                    self.app.processEvents()
+                    self.assertEqual(win.llm_config_btn.size(), win.phone_btn.size())
+                    self.assertEqual(win.llm_config_btn.size(), win.toolbar_settings_btn.size())
+                    self.assertEqual(win.llm_config_btn.width(), 32)
+                    self.assertTrue(win.terminal.image_prefix_enabled)
+                    self.assertFalse(win.terminal.image_save_local)
+                    self.assertEqual(win.image_local_checkbox.isVisible(), first)
+                    self.assertTrue(win.close_tab_btn.isVisible())
+                    self.assertFalse(win.close_split_btn.isVisible())
+                    self.assertFalse(win.image_prefix_checkbox.isVisible())
+                    if first:
+                        dialog = ToolbarManagerDialog(win.toolbar_config, parent=win)
+                        dialog.toggle_items['image_local_checkbox'].setChecked(False)
+                        win._on_toolbar_config_changed(dialog.get_config())
+                        win._save_config()
+                finally:
+                    win.close()
+
     def test_saving_another_window_preserves_toolbar_choice(self):
         import tempfile
         from pathlib import Path

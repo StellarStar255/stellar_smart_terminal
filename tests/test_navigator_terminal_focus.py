@@ -728,6 +728,9 @@ def test_floating_native_click_transfers_focus_only_on_release(windows, activate
             finally:
                 button(False)
             assert QTest.qWaitForWindowActive(destination)
+            # A native release is queued. An already-active window can report
+            # active before Qt delivers that release and transfers focus.
+            wait_for_keyboard_focus(destination.terminal)
             QTest.qWait(50)
             assert_keyboard_reaches(destination.terminal)
 

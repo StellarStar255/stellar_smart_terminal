@@ -1106,6 +1106,11 @@ class TestWorkspacePreferences(unittest.TestCase):
         def move(widget):
             point = widget.mapToGlobal(widget.rect().center())
             QCursor.setPos(point)
+            for _ in range(100):
+                if QCursor.pos() == point:
+                    break
+                QTest.qWait(5)
+            self.assertEqual(QCursor.pos(), point)
             QTest.mouseMove(host.windowHandle(), host.windowHandle().mapFromGlobal(point))
             QTest.qWait(80)
             self.assertEqual(QCursor.pos(), point)
