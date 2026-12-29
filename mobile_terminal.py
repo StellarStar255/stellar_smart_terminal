@@ -140,6 +140,14 @@ def preferred_device_file(*, quick_start=False):
     return None if quick_start else next(iter(files), pairing_file())
 
 
+def viewed_device_file():
+    try:
+        name = json.loads(pairing_file().with_name("last-viewed.json").read_text())["file"]
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    return next((path for path in paired_files() if path.name == name), None)
+
+
 def network_kind(host):
     ip = ipaddress.ip_address(host)
     if ip.is_loopback:
@@ -803,7 +811,7 @@ class Pairing(QDialog):
                 window.restore_window()
                 return
         if self.valid():
-            Pairing(self.parent(), self.terminal, path).show()
+            Pairing(self.parent(), self.terminal, path).restore_window()
 
     def closeEvent(self, event):
         if (self.approved or self.persistent) and not getattr(self.parent(), "_batch_closing", False):
@@ -1886,7 +1894,16 @@ class Pairing(QDialog):
             self.hide()
             self.publish_state()
 
+    def remember_selection(self):
+        # Viewing a phone must never change which device can resume sharing.
+        if self.device_file.is_file():
+            try:
+                save_device(self.device_file.with_name("last-viewed.json"), {"file": self.device_file.name})
+            except OSError:
+                logger.warning("Could not remember selected phone")
+
     def restore_window(self):
+        self.remember_selection()
         self.update_overview()
         self.show()
         self.raise_()
@@ -1929,6 +1946,7 @@ class Pairing(QDialog):
         self.reject()
 
     def remember_device(self):
+        self.remember_selection()
         try:
             save_device(self.device_file.with_name("last-device.json"), {"file": self.device_file.name})
         except OSError:
@@ -3829,9 +3847,18 @@ def start_saved_shares(owner):
 
 
 def show_pairing(owner, *, quick_start=False, device=None, startup=False):
-    for window in QApplication.topLevelWidgets():
-        if (isinstance(window, Pairing) and (device is None or window.device_file == device)
-                and (window.isVisible() or window.approved or window.persistent)):
+    windows = [w for w in QApplication.topLevelWidgets() if isinstance(w, Pairing)
+               and (w.isVisible() or w.approved or w.persistent)]
+    if device is None and not startup:
+        device = viewed_device_file()
+        if device is not None:
+            # If another share is open, keep the button in management mode.
+            if quick_start and (windows or device != preferred_device_file(quick_start=True)):
+                quick_start = False
+        elif windows:
+            device = next((w.device_file for w in windows if w.approved), windows[0].device_file)
+    for window in windows:
+        if window.device_file == device:
             if not startup:
                 window.restore_window()
             return
@@ -3864,4 +3891,4 @@ def show_pairing(owner, *, quick_start=False, device=None, startup=False):
         owner.statusBar().showMessage(label("手机共享启动失败，请检查配对。", "Phone sharing failed. Check pairing."), 6000)
         dialog.reject()
         return
-    dialog.show()
+    dialog.restore_window()

@@ -979,6 +979,42 @@ def test_recent_phone_preferred_until_removed(share):
     assert mobile.preferred_device_file() == first
 
 
+def test_toolbar_remembers_viewed_phone_without_changing_quick_start(share, monkeypatch):
+    first, _ = share
+    owner = first.parent()
+    owner._current_active_terminal = lambda: first.terminal
+    other = mobile.new_device_file()
+    for path, name in ((first.device_file, "Lime"), (other, "Pear")):
+        mobile.save_device(path, {"name": name, "hash": "c" * 64, "host": "127.0.0.1", "port": 51020})
+    first.remember_device()
+    first.populate_devices()
+    next(a for a in first.device_menu.actions() if "Pear" in a.text()).trigger()
+    second = next(w for w in owner.findChildren(mobile.Pairing) if w.device_file == other)
+    assert second.isVisible()
+    second.persistent = True
+    second.close()
+    with monkeypatch.context() as patch:
+        patch.setattr(QApplication, "topLevelWidgets", staticmethod(lambda: [first, second]))
+        mobile.show_pairing(QMainWindow(), quick_start=True)
+        assert second.isVisible()
+    second.open_phone(first.device_file)
+    second.close()
+    first.persistent = True
+    first.close()
+    with monkeypatch.context() as patch:
+        patch.setattr(QApplication, "topLevelWidgets", staticmethod(lambda: [second, first]))
+        mobile.show_pairing(owner)
+        assert first.isVisible() and not second.isVisible()
+    first.open_phone(other)
+    first.reject()
+    second.reject()
+    assert mobile.preferred_device_file(quick_start=True) == first.device_file
+    mobile.show_pairing(owner, quick_start=True)
+    restored = next(w for w in owner.findChildren(mobile.Pairing) if w.isVisible())
+    assert restored.device_file == other and not restored.server.isListening()
+    restored.reject()
+
+
 def idle_share(share, empty=False):
     original, writes = share
     owner, term = original.parent(), original.terminal
