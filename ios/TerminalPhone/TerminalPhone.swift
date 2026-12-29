@@ -1,4 +1,3 @@
-import PhotosUI
 import SwiftUI
 import VisionKit
 import AVFoundation
@@ -508,15 +507,12 @@ struct Console: View {
     @State private var manualAddress = ""
     @State private var enteringAddress = false
     @StateObject private var voice = Dictation()
-    @State private var picking = false
-    @State private var pickerOrigin: Link.ComposerContext?
-    @State private var photos: [PhotosPickerItem] = []
+    @State private var photoStudio: PhotoStudio.Request?
     @State private var previews: [Data] = []
     @State private var gallery: PhotoGallery?
     private var imageData: Data? { previews.first }
     @State private var imageTarget = ""
     @State private var imageKey: DraftKey?
-    @State private var preparingImage = false
     @State private var interruptOrigin: Link.MenuContext?
     @State private var changingInput: Link.InputAction?
     @State private var confirmingClear: Link.ClearRequest?
@@ -549,7 +545,7 @@ struct Console: View {
     @AppStorage(BackgroundPreview.key) private var preview = BackgroundPreview.normal
     @AppStorage("phone.wrap") private var wrap = true
 
-    private var busy: Bool { link.inputSuspended || link.sending || link.switching || voice.active || preparingImage || composing }
+    private var busy: Bool { link.inputSuspended || link.sending || link.switching || voice.active || photoStudio != nil || composing }
     private var terminalTitle: String {
         let parts = link.selectedName.components(separatedBy: " · ")
         guard parts.count == 3 else { return link.selectedName }
@@ -1924,13 +1920,11 @@ struct Console: View {
                             showPastedPhotos()
                         }
                     }
-                    Button("选择并粘贴照片或截图", systemImage: "photo") {
-                        guard link.acceptsMenu(origin, allowed: !busy && link.composerContext != nil),
-                              let context = link.composerContext, link.acceptsSelection(context) else { return }
-                        typing = false
-                        photos = []
-                        pickerOrigin = context
-                        picking = true
+                    Button("拍照", systemImage: "camera") {
+                        openPhotoStudio(camera: true, from: origin)
+                    }.disabled(!link.acceptsPhotos || link.retryPhoto != nil)
+                    Button("选择照片或截图", systemImage: "photo") {
+                        openPhotoStudio(camera: false, from: origin)
                     }.disabled(!link.acceptsPhotos || link.retryPhoto != nil)
                     Divider()
                     Button("Shift + Tab") {
@@ -1994,6 +1988,15 @@ struct Console: View {
         draftFocused = false
     }
 
+    private func openPhotoStudio(camera: Bool, from origin: Link.MenuContext) {
+        guard link.acceptsMenu(origin, allowed: !busy && link.acceptsPhotos && link.retryPhoto == nil),
+              let context = link.composerContext, link.acceptsSelection(context) else { return }
+        typing = false
+        link.sentImage = false
+        link.error = ""
+        photoStudio = PhotoStudio.Request(origin: context, camera: camera, destination: link.destinationLabel)
+    }
+
     private func clearInputTools() {
         voice.stop()
         clearAttachments()
@@ -2001,10 +2004,6 @@ struct Console: View {
 
     // A delayed photo receipt must not stop a newer dictation session.
     private func clearAttachments() {
-        picking = false
-        pickerOrigin = nil
-        photos = []
-        preparingImage = false
         previews = []
         imageTarget = ""
         imageKey = nil
@@ -2048,11 +2047,6 @@ struct Console: View {
                 Button("移除") { link.discardPhoto(); clearAttachments() }
                 Button("确认重发") { if let imageKey { link.sendPhotos(previews, to: imageTarget, key: imageKey) } }
                     .buttonStyle(.bordered).disabled(imageKey == nil || imageKey != link.composerDestination || !link.acceptsPhotos || link.inputBlocked || link.frozen != nil)
-            } else if preparingImage {
-                ProgressView()
-                Text("正在准备图片…").font(.caption)
-                Spacer()
-                Button("取消") { clearAttachments() }
             }
         }.disabled(link.sending)
     }
@@ -2201,7 +2195,7 @@ struct Console: View {
         let destination = link.target
         let origin = link.menuContext
         return TerminalReader(screen: screen, colors: link.visibleColors, cursor: link.cursor,
-                       enabled: !immersive && link.control && !link.inputBlocked && !link.switching && !editingDraft && !preparingImage && imageData == nil,
+                       enabled: !immersive && link.control && !link.inputBlocked && !link.switching && !editingDraft && imageData == nil,
                        typing: $typing, composing: $composing,
                        sendText: { link.type($0, to: destination) },
                        sendKey: { link.typeKey($0, to: destination) }, size: Binding(get: { textSize }, set: { textSize = $0 }), wrap: wrap, swipe: { if !immersive { swipe($0) } }, frozen: $link.frozen,
@@ -2274,7 +2268,7 @@ struct Console: View {
                             }.font(.footnote)
                         }
                     }
-                } else if let retry = link.retryPhoto, !preparingImage {
+                } else if let retry = link.retryPhoto {
                     HStack {
                         Text("图片未确认，请先核对终端").foregroundStyle(Ink.amber)
                         if imageData == nil {
@@ -2292,7 +2286,7 @@ struct Console: View {
                         }
                     }.font(.footnote)
                 }
-                if !link.uploadingPhotos && (preparingImage || imageData != nil) {
+                if !link.uploadingPhotos && imageData != nil {
                     if previews.count > 1 {
                         ScrollView(.horizontal) {
                             HStack {
@@ -2308,7 +2302,7 @@ struct Console: View {
                     attachment
                 }
                 if editingDraft { composer }
-                else if imageData == nil && !preparingImage {
+                else if imageData == nil {
                     if !link.draft.isEmpty {
                         Button("继续编辑草稿", systemImage: "square.and.pencil") {
                             typing = false
@@ -2514,33 +2508,8 @@ struct Console: View {
     private var consoleWithPhotos: some View {
         presentedConsole
         .fullScreenCover(item: $gallery) { PhotoViewer($0) }
-        .photosPicker(isPresented: $picking, selection: $photos, maxSelectionCount: 6, selectionBehavior: .ordered, matching: .images)
-        .task(id: picking ? [] : photos) {
-            guard !picking, !photos.isEmpty, let origin = pickerOrigin, link.acceptsSelection(origin) else { return }
-            preparingImage = true
-            link.sentImage = false
-            link.error = ""
-            defer { if !Task.isCancelled { preparingImage = false } }
-            do {
-                var prepared = [Data]()
-                for photo in photos {
-                    guard let data = try await photo.loadTransferable(type: Data.self) else {
-                        throw CocoaError(.fileReadCorruptFile)
-                    }
-                    guard !Task.isCancelled, pickerOrigin == origin, link.acceptsSelection(origin) else { return }
-                    let encoded = try await PhotoEncoder.encode(data)
-                    guard !Task.isCancelled, pickerOrigin == origin, link.acceptsSelection(origin) else { return }
-                    prepared.append(encoded)
-                }
-                // Consume this selection once. A failed receipt stays in the retry queue.
-                guard !Task.isCancelled, pickerOrigin == origin else { return }
-                pickerOrigin = nil
-                photos = []
-                preparingImage = false
-                link.pasteSelection(prepared, from: origin)
-            } catch {
-                if !Task.isCancelled { link.error = "无法读取或压缩图片，请选择较小的照片"; clearAttachments() }
-            }
+        .fullScreenCover(item: $photoStudio) { request in
+            PhotoStudio(request: request, link: link)
         }
         .onChange(of: link.sending) { wasSending, sending in
             if wasSending && !sending && imageData != nil, let batch = link.currentBatch { previews = batch.remaining }

@@ -543,6 +543,60 @@ final class MenuTests: XCTestCase {
         XCTAssertTrue(favorites.waitForNonExistence(timeout: 3))
     }
 
+    func testPhotoStudio() {
+        let app = launch(["-PhotoStudio"])
+        app.buttons["更多输入方式"].firstMatch.tap()
+        let camera = item("拍照", in: app)
+        XCTAssertTrue(camera.waitForExistence(timeout: 3))
+        camera.tap()
+        let shutter = app.buttons["拍摄"].firstMatch
+        XCTAssertTrue(shutter.waitForExistence(timeout: 5))
+        shutter.tap()
+        shutter.tap()
+        XCTAssertTrue(app.staticTexts["已选 2 / 6"].waitForExistence(timeout: 3))
+        app.buttons["标注"].firstMatch.tap()
+        let board = app.images["图片标注区域"].firstMatch
+        XCTAssertTrue(board.waitForExistence(timeout: 5))
+        let undo = app.buttons["撤销"].firstMatch
+        for name in ["矩形", "直线", "箭头"] {
+            app.buttons[name].firstMatch.tap()
+            board.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.2))
+                .press(forDuration: 0.06, thenDragTo: board.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.7)))
+            XCTAssertTrue(undo.isEnabled)
+        }
+        undo.tap()
+        app.buttons["重做"].firstMatch.tap()
+        app.buttons["第 1 张图片"].firstMatch.tap()
+        XCTAssertFalse(undo.isEnabled)
+        app.buttons["删除当前图片"].firstMatch.tap()
+        app.buttons["删除"].firstMatch.tap()
+        let remaining = app.buttons["发送 (1)"].firstMatch
+        XCTAssertTrue(remaining.waitForExistence(timeout: 3))
+        XCTAssertTrue(undo.isEnabled)
+        undo.tap()
+        XCTAssertTrue(app.buttons["重做"].firstMatch.isEnabled)
+        XCTAssertFalse(app.staticTexts["Received 1"].exists)
+        remaining.tap()
+        XCTAssertTrue(app.staticTexts["Received 1"].waitForExistence(timeout: 5))
+    }
+
+    func testPhotoStudioLimitAndCancel() {
+        let app = launch(["-PhotoStudio"])
+        app.buttons["更多输入方式"].firstMatch.tap()
+        item("拍照", in: app).tap()
+        let shutter = app.buttons["拍摄"].firstMatch
+        XCTAssertTrue(shutter.waitForExistence(timeout: 5))
+        for _ in 0..<6 { shutter.tap() }
+        let send = app.buttons["发送 (6)"].firstMatch
+        XCTAssertTrue(send.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["相册"].firstMatch.isEnabled)
+        XCTAssertFalse(app.buttons["拍照"].firstMatch.isEnabled)
+        app.buttons["取消"].firstMatch.tap()
+        app.buttons["放弃"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["更多输入方式"].firstMatch.waitForExistence(timeout: 4))
+        XCTAssertFalse(app.staticTexts["Received 6"].exists)
+    }
+
     func testGalleryPendingFrame() {
         let app = launch(["-Gallery", "-PendingFrame"])
         let first = app.images["输入区图片 1"].firstMatch

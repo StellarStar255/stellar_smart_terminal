@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		015776485EBDE94BCC00EB91 /* Link.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC65EAEEA011A09BD2F90DF2 /* Link.swift */; };
 		09BD193886416054454220ED /* TerminalPhone.swift in Sources */ = {isa = PBXBuildFile; fileRef = D15C096E4EE7D88A7AF8724D /* TerminalPhone.swift */; };
+		37EBDA1F7213004ADF7B482C /* BatchCamera.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8829A6229E8E6BF37F965E2E /* BatchCamera.swift */; };
 		47C2E67C514B3BCCE94A6526 /* PhoneInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 998D9815E655318DD8758AF6 /* PhoneInput.swift */; };
 		84F69AAE6BC427D2EB2B8259 /* ComputerDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01BE067FA6102EC300C2F420 /* ComputerDiscovery.swift */; };
 		A34E67A3B45172C6F32F4305 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = DC0513017BC8C7BBE4DE4316 /* Assets.xcassets */; };
@@ -17,14 +18,17 @@
 		CE2B3FF494B98B895AA30A18 /* PhoneTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62EEB33DCF221631ED6A2335 /* PhoneTools.swift */; };
 		CE85CE6B49A05E9AF5EB008A /* TerminalReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = D65AFC668C0194930D17ECBE /* TerminalReader.swift */; };
 		ED76F6D35BE5EE77E3F91471 /* PhoneLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83D09663C12E12D42E998ADD /* PhoneLibrary.swift */; };
+		F47AD77061F4350043D13FA4 /* PhotoStudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49DC2713D7D09E5721BB945E /* PhotoStudio.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		01BE067FA6102EC300C2F420 /* ComputerDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComputerDiscovery.swift; sourceTree = "<group>"; };
 		083FBC946EF77FEA69B478CB /* TerminalPhone.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = TerminalPhone.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		49DC2713D7D09E5721BB945E /* PhotoStudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoStudio.swift; sourceTree = "<group>"; };
 		5BC7FC2C086EC3B9B5D98DDF /* TerminalLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalLayout.swift; sourceTree = "<group>"; };
 		62EEB33DCF221631ED6A2335 /* PhoneTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneTools.swift; sourceTree = "<group>"; };
 		83D09663C12E12D42E998ADD /* PhoneLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneLibrary.swift; sourceTree = "<group>"; };
+		8829A6229E8E6BF37F965E2E /* BatchCamera.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BatchCamera.swift; sourceTree = "<group>"; };
 		998D9815E655318DD8758AF6 /* PhoneInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneInput.swift; sourceTree = "<group>"; };
 		D15C096E4EE7D88A7AF8724D /* TerminalPhone.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalPhone.swift; sourceTree = "<group>"; };
 		D65AFC668C0194930D17ECBE /* TerminalReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalReader.swift; sourceTree = "<group>"; };
@@ -38,11 +42,13 @@
 			isa = PBXGroup;
 			children = (
 				DC0513017BC8C7BBE4DE4316 /* Assets.xcassets */,
+				8829A6229E8E6BF37F965E2E /* BatchCamera.swift */,
 				01BE067FA6102EC300C2F420 /* ComputerDiscovery.swift */,
 				DC65EAEEA011A09BD2F90DF2 /* Link.swift */,
 				998D9815E655318DD8758AF6 /* PhoneInput.swift */,
 				83D09663C12E12D42E998ADD /* PhoneLibrary.swift */,
 				62EEB33DCF221631ED6A2335 /* PhoneTools.swift */,
+				49DC2713D7D09E5721BB945E /* PhotoStudio.swift */,
 				5BC7FC2C086EC3B9B5D98DDF /* TerminalLayout.swift */,
 				D15C096E4EE7D88A7AF8724D /* TerminalPhone.swift */,
 				D65AFC668C0194930D17ECBE /* TerminalReader.swift */,
@@ -134,11 +140,13 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				37EBDA1F7213004ADF7B482C /* BatchCamera.swift in Sources */,
 				84F69AAE6BC427D2EB2B8259 /* ComputerDiscovery.swift in Sources */,
 				015776485EBDE94BCC00EB91 /* Link.swift in Sources */,
 				47C2E67C514B3BCCE94A6526 /* PhoneInput.swift in Sources */,
 				ED76F6D35BE5EE77E3F91471 /* PhoneLibrary.swift in Sources */,
 				CE2B3FF494B98B895AA30A18 /* PhoneTools.swift in Sources */,
+				F47AD77061F4350043D13FA4 /* PhotoStudio.swift in Sources */,
 				C041F666F43CDAAB73D19639 /* TerminalLayout.swift in Sources */,
 				09BD193886416054454220ED /* TerminalPhone.swift in Sources */,
 				CE85CE6B49A05E9AF5EB008A /* TerminalReader.swift in Sources */,
@@ -276,7 +284,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Discovery.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Stellar Terminal";
-				INFOPLIST_KEY_NSCameraUsageDescription = "扫描电脑上的一次性配对码";
+				INFOPLIST_KEY_NSCameraUsageDescription = "扫描电脑配对码，或拍摄照片供你标注并确认发送到终端";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "发现已配对的电脑，连接你选择共享的终端";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "按下听写后将语音转换为终端输入草稿";
 				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "仅在本机识别语音，确认后发送文字";
@@ -301,7 +309,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Discovery.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Stellar Terminal";
-				INFOPLIST_KEY_NSCameraUsageDescription = "扫描电脑上的一次性配对码";
+				INFOPLIST_KEY_NSCameraUsageDescription = "扫描电脑配对码，或拍摄照片供你标注并确认发送到终端";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "发现已配对的电脑，连接你选择共享的终端";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "按下听写后将语音转换为终端输入草稿";
 				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "仅在本机识别语音，确认后发送文字";

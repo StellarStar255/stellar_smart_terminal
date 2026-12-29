@@ -215,6 +215,11 @@ extension Link {
             inputProgram = InputProgram.detect(nil, screen: prompt, cursor: cursor) ?? .shell
             return
         }
+        if ProcessInfo.processInfo.arguments.contains("-PhotoStudio") {
+            draftKey = DraftKey(computer: "studio", pane: "music", persistent: false)
+            acceptsPhotos = true
+            return
+        }
         if ProcessInfo.processInfo.arguments.contains("-CursorKeys") {
             draftKey = DraftKey(computer: "studio", pane: "music", persistent: false)
             screen = "› abcdefghij"
@@ -301,5 +306,30 @@ extension Link {
     }
 }
 SWIFT
+# Exercise the real camera controls and editor without simulator camera hardware.
+python3 - <<'PY'
+from pathlib import Path
+p = Path("TerminalPhone/BatchCamera.swift")
+s = p.read_text().replace("    func start() async {", """    func start() async {
+        if ProcessInfo.processInfo.arguments.contains("-PhotoStudio") { ready = true; return }
+""").replace("    func capture(_ append: @escaping (Data) -> Void) {", """    func capture(_ append: @escaping (Data) -> Void) {
+        if ProcessInfo.processInfo.arguments.contains("-PhotoStudio") {
+            let sheet = UIGraphicsImageRenderer(size: CGSize(width: 260, height: 180)).image { ctx in
+                UIColor.white.setFill()
+                ctx.fill(CGRect(x: 0, y: 0, width: 260, height: 180))
+            }
+            append(sheet.jpegData(compressionQuality: 0.92)!)
+            return
+        }
+""")
+p.write_text(s)
+p = Path("TerminalPhone/Link.swift")
+s = p.read_text().replace("        guard acceptsSelection(origin) else { return }", """        guard acceptsSelection(origin) else { return }
+        if ProcessInfo.processInfo.arguments.contains("-PhotoStudio") {
+            delivery = "Received " + String(images.count)
+            return
+        }""")
+p.write_text(s)
+PY
 xcodegen generate
 xcodebuild -scheme MenuCheck -destination "platform=iOS Simulator,id=$device" -derivedDataPath build -parallel-testing-enabled NO "$@" test

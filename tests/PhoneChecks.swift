@@ -94,6 +94,50 @@ extension Link {
         stage("PASS")
     }
 
+    private func checkStudioExport() async {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let size = CGSize(width: 640, height: 320)
+        let jpeg = UIGraphicsImageRenderer(size: size, format: format).jpegData(withCompressionQuality: 0.9) { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+        }
+        let original = StudioPhoto(jpeg: jpeg)
+        var batch = [original]
+        for tool in PhotoMark.Tool.allCases {
+            var photo = StudioPhoto(jpeg: jpeg)
+            let mark = PhotoMark(tool: tool, tint: .red, thickness: 0.012,
+                                 start: CGPoint(x: 0.75, y: 0.75), end: CGPoint(x: 0.25, y: 0.25))
+            photo.append(mark)
+            photo.undoLast()
+            precondition(photo.marks.isEmpty && photo.redo.count == 1)
+            photo.redoLast()
+            precondition(photo.marks.count == 1 && photo.redo.isEmpty)
+            batch.append(photo)
+            photo.undoLast()
+            photo.append(mark)
+            precondition(photo.redo.isEmpty)
+        }
+        let images = try! await StudioPhoto.prepare(batch + [original, original])
+        precondition(images.count == 6 && images[0] == jpeg && images[4] == jpeg && images[5] == jpeg)
+        for i in 1...3 {
+            let image = UIImage(data: images[i])!.cgImage!
+            precondition(image.width == 640 && image.height == 320 && images[i].count <= 4 * 1024 * 1024)
+            let context = CGContext(data: nil, width: 640, height: 320, bitsPerComponent: 8, bytesPerRow: 640 * 4,
+                                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            // Raw image bytes already start at the top row.
+            context.draw(image, in: CGRect(origin: .zero, size: size))
+            let pixels = context.data!.assumingMemoryBound(to: UInt8.self)
+            func red(_ x: Int, _ y: Int) -> Bool {
+                let start = (640 * y + x) * 4
+                return pixels[start] > 180 && pixels[start + 1] < 130
+            }
+            precondition(red(160, 80) && !red(20, 20))
+            precondition(red(320, 80) == (i == 1) && red(320, 160) == (i != 1))
+            precondition(red(190, 80) == (i != 2))
+        }
+    }
+
     private func checkPhotoHistory() {
         let client = Link()
         let key = DraftKey(computer: "orchard", pane: "pear", persistent: false)
@@ -739,6 +783,8 @@ extension Link {
         }
         let thumbnail = PhotoEncoder.thumbnail(source, pixels: 228)
         precondition(thumbnail?.width == 228 && thumbnail?.height == 114)
+        stage("photo markup export")
+        await checkStudioExport()
         stage("cancel photo processing")
         let cancelled = Task { @MainActor in try await PhotoEncoder.encode(source) }
         cancelled.cancel()
