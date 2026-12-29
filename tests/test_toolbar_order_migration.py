@@ -53,6 +53,38 @@ class TestMigrate(unittest.TestCase):
         self.assertFalse(migrate_toolbar_order(cfg))
         self.assertEqual(cfg, snapshot)
 
+    def test_legacy_settings_defaults_migrate_once_without_reordering_other_groups(self):
+        legacy = ["llm_config_btn", "gui_font_spin", "lang_combo"]
+        for count in (1, 2, 3):
+            with self.subTest(count=count):
+                order = {"设置": legacy[:count], "操作": ["images_btn", "clear_btn"],
+                         "面板": ["remote_toggle_btn", "git_toggle_btn"]}
+                cfg = {"order_version": 2, "button_order": order,
+                       "visible_buttons": {"llm_config_btn": False}}
+                expected = copy.deepcopy(cfg)
+                expected["order_version"] = TOOLBAR_ORDER_VERSION
+                expected["button_order"]["设置"] = [*legacy[1:], legacy[0]]
+                self.assertTrue(migrate_toolbar_order(cfg))
+                self.assertEqual(cfg, expected)
+                order["设置"] = legacy.copy()
+                self.assertFalse(migrate_toolbar_order(cfg))
+                self.assertEqual(order["设置"], legacy)
+
+    def test_custom_settings_placement_is_preserved(self):
+        hat, font, lang = "llm_config_btn", "gui_font_spin", "lang_combo"
+        for settings, groups in [
+            ([font, hat, lang], {}), ([hat, lang, font], {}),
+            ([hat, font], {lang: "主题"}), ([font, lang], {hat: "操作"}),
+            ([hat, font, lang, "images_btn"], {"images_btn": "设置"}),
+        ]:
+            with self.subTest(settings=settings, groups=groups):
+                cfg = {"order_version": 2, "button_order": {"设置": settings},
+                       "button_groups": groups}
+                expected = copy.deepcopy(cfg)
+                expected["order_version"] = TOOLBAR_ORDER_VERSION
+                migrate_toolbar_order(cfg)
+                self.assertEqual(cfg, expected)
+
     def test_repositions_into_anchor_override_group(self):
         # 真实场景：explorer/git 被用户跨组挪进「分屏管理」，remote 残留在
         # 旧版「面板与编辑器」组尾，images 在「操作」组内 clear 之前

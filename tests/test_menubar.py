@@ -149,6 +149,48 @@ class TestMenuBar(unittest.TestCase):
                     self.assertTrue(win.terminal.image_prefix_enabled)
                     self.assertFalse(win.terminal.image_save_local)
 
+    def test_toolbar_upgrade_and_restart_moves_only_legacy_hat_order(self):
+        import tempfile
+        from pathlib import Path
+        import app_config
+        from toolbar_manager import ToolbarManagerDialog
+
+        legacy = ["llm_config_btn", "gui_font_spin", "lang_combo"]
+        with tempfile.TemporaryDirectory() as directory, mock.patch(
+                'app_config.get_config_path', return_value=Path(directory) / 'settings.json'):
+            app_config.update_config({"show_phone_button": False, "toolbar_config": {
+                "order_version": 2, "button_order": {"设置": legacy}}})
+            for stage in ("upgrade", "restart", "custom"):
+                win = self.mw.MainWindow()
+                win._force_closing = True
+                try:
+                    win.show()
+                    for pinned in (True, False):
+                        win.pin_row2_checkbox.setChecked(pinned)
+                        self.app.processEvents()
+                        if pinned:
+                            layout = win._flow_layout
+                            widgets = [layout.itemAt(i).widget() for i in range(layout.count())]
+                        else:
+                            bar = win.main_toolbar
+                            widgets = [bar.widgetForAction(a) for a in bar.actions()]
+                        self.assertEqual(widgets.count(win.llm_config_btn), 1)
+                        if stage == "custom":
+                            self.assertLess(widgets.index(win.llm_config_btn),
+                                            widgets.index(win.gui_font_container))
+                        else:
+                            self.assertEqual(widgets[-2:], [win.llm_config_btn, win.toolbar_settings_btn])
+                    if stage == "restart":
+                        config = ToolbarManagerDialog(win.toolbar_config, parent=win).get_config()
+                        self.assertEqual(config["button_order"]["设置"], legacy[1:] + legacy[:1])
+                        config["button_order"]["设置"] = legacy.copy()
+                        win._on_toolbar_config_changed(config)
+                    win._save_config()
+                finally:
+                    win.close()
+                saved = app_config.read_config()["toolbar_config"]["button_order"]["设置"]
+                self.assertEqual(saved, legacy[1:] + legacy[:1] if stage == "upgrade" else legacy)
+
     def test_toolbar_upgrade_and_restart_preserve_explicit_choices(self):
         import tempfile
         from pathlib import Path

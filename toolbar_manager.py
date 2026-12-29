@@ -16,7 +16,7 @@ from i18n import t
 # 合并逻辑放到离它的功能邻居很远的位置。首次加载时按锚点重定位一次
 # （remote → git 紧后，images → clear 紧后），随后写入版本号不再重复，
 # 用户之后的手动摆放不会被覆盖。
-TOOLBAR_ORDER_VERSION = 2
+TOOLBAR_ORDER_VERSION = 3
 
 
 def _reposition_after(config, btn, anchor, default_group):
@@ -47,16 +47,25 @@ def _reposition_after(config, btn, anchor, default_group):
 
 
 def migrate_toolbar_order(config) -> bool:
-    """一次性重整既有配置：remote 紧跟 git、images 紧跟 clear。
-
-    返回是否做了迁移。已是当前版本（含用户在管理对话框里重新保存过）
-    则不动，保护用户显式摆放。"""
+    """按版本只迁移一次，保留用户后来手动调整的顺序。"""
     if not isinstance(config, dict):
         return False
-    if config.get("order_version", 0) >= TOOLBAR_ORDER_VERSION:
+    version = config.get("order_version", 0)
+    if version >= TOOLBAR_ORDER_VERSION:
         return False
-    _reposition_after(config, "remote_toggle_btn", "git_toggle_btn", "面板")
-    _reposition_after(config, "images_btn", "clear_btn", "操作")
+    if version < 2:
+        _reposition_after(config, "remote_toggle_btn", "git_toggle_btn", "面板")
+        _reposition_after(config, "images_btn", "clear_btn", "操作")
+
+    # 旧版布局对话框会保存完整默认顺序，即使用户只改了其他按钮的可见性。
+    # GUI 字号和语言先后加入设置组。只匹配这三种历史默认值，保留跨组移动。
+    orders = config.get("button_order") or {}
+    groups = config.get("button_groups") or {}
+    legacy = ["llm_config_btn", "gui_font_spin", "lang_combo"]
+    if (orders.get("设置") in (legacy[:1], legacy[:2], legacy)
+            and not any(name in groups for name in legacy)
+            and "设置" not in groups.values()):
+        orders["设置"] = ["gui_font_spin", "lang_combo", "llm_config_btn"]
     config["order_version"] = TOOLBAR_ORDER_VERSION
     return True
 
