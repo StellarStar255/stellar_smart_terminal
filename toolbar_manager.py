@@ -439,8 +439,8 @@ class ToolbarManagerDialog(QDialog):
         # 第五组：分屏
         ("split_btn", "分屏", True, "分屏管理"),
         ("split_v_btn", "垂直分屏", True, "分屏管理"),
-        ("close_split_btn", "关分屏", True, "分屏管理"),
-        ("close_tab_btn", "关标签", True, "分屏管理"),
+        ("close_split_btn", "关分屏", False, "分屏管理"),
+        ("close_tab_btn", "关标签", False, "分屏管理"),
 
         # 第六组：编辑器与日志
         ("vscode_open_btn", "VS Code", True, "面板与编辑器"),

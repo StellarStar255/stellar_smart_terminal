@@ -86,6 +86,35 @@ class TestMenuBar(unittest.TestCase):
                     self.assertTrue(win._toolbar_actions['start_btn'].isVisible())
                     self.assertIn(win._stop_session_action, win._terminal_menu.actions())
 
+    def test_close_buttons_are_optional_in_both_toolbar_layouts(self):
+        from toolbar_manager import ToolbarManagerDialog
+
+        with mock.patch('app_config.read_config', return_value={}):
+            win = self.mw.MainWindow()
+        win._force_closing = True
+        self.addCleanup(win.close)
+        win.show()
+        dialog = ToolbarManagerDialog(parent=win)
+        names = ('close_split_btn', 'close_tab_btn')
+        for name in names:
+            self.assertFalse(dialog.toggle_items[name].isChecked())
+            self.assertTrue(getattr(win, name).isHidden())
+            dialog.toggle_items[name].setChecked(True)
+        saved = dialog.get_config()
+        dialog._reset_to_default()
+        reset = dialog.get_config()
+        partial = {'visible_buttons': {'close_tab_btn': True}}
+        for pinned in (True, False):
+            win._pin_toolbar_row2 = pinned
+            for config, expected in ((saved, (True, True)), (partial, (False, True)), (reset, (False, False))):
+                with self.subTest(pinned=pinned, expected=expected):
+                    win.toolbar_config = config
+                    win._relayout_toolbars()
+                    self.app.processEvents()
+                    for name, visible in zip((*names, 'split_btn', 'split_v_btn'), (*expected, True, True)):
+                        item = getattr(win, name) if pinned else win._toolbar_actions[name]
+                        self.assertEqual(item.isVisible(), visible)
+
     def test_saving_another_window_preserves_toolbar_choice(self):
         import tempfile
         from pathlib import Path
