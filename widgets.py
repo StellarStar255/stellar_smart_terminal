@@ -820,6 +820,10 @@ class DetachableTabBar(QTabBar):
                     visible = visible[1:]
                 bearing = metrics.tightBoundingRect(visible[:1]).left() if visible else 0
                 text_start = label.left() + leading + bearing
+                # The persistence pin occupies the space before the caption.
+                # Keep alerts inside the tab's 18 px leading padding.
+                if not option.icon.isNull():
+                    text_start = min(text_start, tab.left() + 18)
                 gap = max(0.0, (text_start - tab.left() - diameter) / 2)
                 dot = QRectF(tab.left() + gap, tab.center().y(), diameter, diameter)
                 bounds = dot.toAlignedRect()

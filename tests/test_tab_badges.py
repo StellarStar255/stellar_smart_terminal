@@ -138,6 +138,26 @@ class TestTabBadges(unittest.TestCase):
         w.tab_widget.setCurrentIndex(self.idx)
         self.assertIsNone(w._tab_badge_color(self.idx))
 
+    def test_persistence_pin_stays_clear_of_activity_and_alert_dots(self):
+        from session_ui import persistence_pin
+        w = self.w
+        bar = w.detachable_tab_bar
+        self.addCleanup(w.tab_widget.setTabIcon, self.idx, w.tab_widget.tabIcon(self.idx))
+        self.addCleanup(w._clear_tab_pending_badge, self.idx)
+        self.addCleanup(self.term.output_active_changed.emit, False)
+        w.tab_widget.setTabIcon(self.idx, persistence_pin())
+        self.app.processEvents()
+        rect = bar.tabRect(self.idx)
+        baseline = bar.grab(rect).toImage()
+        scale = baseline.devicePixelRatio()
+        pin_and_title = baseline.rect().adjusted(round(16 * scale), 0, 0, 0)
+        self.term.output_active_changed.emit(True)
+        for state in (None, 'done', 'waiting', 'alert'):
+            w._set_tab_pending_badge(self.term, state)
+            frame = bar.grab(rect).toImage()
+            self.assertNotEqual(frame, baseline)
+            self.assertEqual(frame.copy(pin_and_title), baseline.copy(pin_and_title))
+
     def test_status_changes_only_repaint_the_dot(self):
         w = self.w
         bar = w.detachable_tab_bar

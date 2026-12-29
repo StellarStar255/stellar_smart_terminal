@@ -259,7 +259,36 @@ def mark_tab(win, idx):
         return
     if marked:
         return
-    win.tab_widget.setTabIcon(idx, session_dot())
+    win.tab_widget.setTabIcon(idx, persistence_pin())
+
+
+def persistence_pin():
+    """Use a separate shape for persistence so activity dots remain distinct."""
+    from PyQt6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPixmap
+    pix = QPixmap(48, 48)
+    pix.setDevicePixelRatio(3)
+    pix.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.translate(8, 8)
+    painter.rotate(40)
+    pin = QPainterPath()
+    pin.addRoundedRect(-4, -7, 8, 2, 0.9, 0.9)
+    pin.moveTo(-2.4, -5)
+    pin.lineTo(-2.8, -1)
+    pin.quadTo(-5, 0, -5, 2)
+    pin.lineTo(-0.85, 2)
+    pin.lineTo(-0.65, 6)
+    pin.lineTo(0, 8)
+    pin.lineTo(0.65, 6)
+    pin.lineTo(0.85, 2)
+    pin.lineTo(5, 2)
+    pin.quadTo(5, 0, 2.8, -1)
+    pin.lineTo(2.4, -5)
+    pin.closeSubpath()
+    painter.fillPath(pin, QColor('#8193c5'))
+    painter.end()
+    return QIcon(pix)
 
 
 def session_dot(color='#31c998'):
