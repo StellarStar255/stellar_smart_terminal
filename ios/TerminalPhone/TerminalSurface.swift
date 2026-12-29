@@ -277,6 +277,41 @@ struct TerminalSurface: UIViewRepresentable {
             return row - insertedBreaks.count(in: 0..<row)
         }
 
+        struct MouseHit {
+            let row: Int
+            let offset: Int
+            let line: String
+        }
+
+        // Hit the actual glyph, not the nearest insertion point. TextKit may
+        // wrap a source row or draw it in a separately scrolling table.
+        func mouseHit(at point: CGPoint, screen: String) -> MouseHit? {
+            guard content.utf8.elementsEqual(screen.utf8), bounds.contains(point) else { return nil }
+            let block = blocks.first { $0.view.frame.contains(point) }
+            let view = block?.view.label ?? output
+            let local = view.convert(point, from: self)
+            let layout = view.layoutManager
+            let glyph = layout.glyphIndex(for: local, in: view.textContainer)
+            guard glyph < layout.numberOfGlyphs,
+                  layout.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1),
+                                      in: view.textContainer).contains(local) else { return nil }
+            let index = layout.characterIndexForGlyph(at: glyph) + (block?.range.location ?? 0)
+            let display = output.textStorage.string
+            guard index < display.utf16.count, (display as NSString).character(at: index) != 10,
+                  let map = TerminalColors.offsets(from: display, to: content) else { return nil }
+            let source = content as NSString
+            let original = map.isEmpty ? index : map[index]
+            guard original < source.length, source.character(at: original) == (display as NSString).character(at: index)
+            else { return nil }
+            let start = source.rangeOfComposedCharacterSequence(at: original).location
+            let prefix = content.utf16.prefix(start)
+            let row = prefix.filter { $0 == 10 }.count
+            let line = content.components(separatedBy: "\n")[row]
+            let offset = prefix.reversed().prefix(while: { $0 != 10 }).count
+            guard offset < line.utf16.count else { return nil }
+            return MouseHit(row: row, offset: offset, line: line)
+        }
+
         // Map a tap only within the live prompt. Sending cursor keys on an
         // arbitrary output row could change a shell history or a menu selection.
         static func promptSteps(_ text: String, cursor: Int, tap: Int) -> Int? {

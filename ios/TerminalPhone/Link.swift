@@ -3251,6 +3251,11 @@ final class Link: ObservableObject {
                     self.receive(on: ws)
                     return
                 }
+                if let ticket = reply["click"] as? String {
+                    self.finishClick(ticket, accepted: reply["clicked"] as? Bool)
+                    self.receive(on: ws)
+                    return
+                }
                 if let ticket = reply["history"] as? String {
                     self.receiveHistory(reply, ticket: ticket)
                     self.receive(on: ws)
@@ -3284,6 +3289,7 @@ final class Link: ObservableObject {
                     }
                 }
                 if let text = reply["screen"] as? String {
+                    self.mouseScope = reply["mouseScope"] as? String
                     self.supportsPeek = reply["panePeek"] as? Bool == true
                     if let frame = reply["frameID"] as? String {
                         self.acknowledge(frame, adaptive: reply["adaptiveFrames"] as? Bool == true, on: ws)
@@ -3597,6 +3603,46 @@ final class Link: ObservableObject {
     private var samples: [String] = []
     private var sampledAt: ContinuousClock.Instant?
     private var wheelEnabled = false
+    private(set) var mouseScope: String?
+    private var pendingClick: (ticket: String, origin: MenuContext)?
+    private var clickTimeout: Task<Void, Never>?
+
+    // Remote wheel mode still shows live application output. Never click
+    // through locally frozen text, scrollback pages or recorded frames.
+    func click(_ hit: TerminalSurface.Surface.MouseHit, scope: String, origin: MenuContext) {
+        guard control, !inputBusy, !sending, !switching, !missingSession,
+              !loadingHistory, returnBudget == 0, pendingClick == nil,
+              frozen == nil || remoteScrolling, replay.isEmpty, history == nil,
+              origin == menuContext, let session = origin.session,
+              mouseScope == scope, let ws = socket else { return }
+        guard !scope.isEmpty else {
+            warnMenu("请在电脑端右键菜单开启「向此终端程序转发鼠标点击」")
+            return
+        }
+        let ticket = UUID().uuidString
+        pendingClick = (ticket, origin)
+        let digest = SHA256.hash(data: Data(hit.line.utf8)).map { String(format: "%02x", $0) }.joined()
+        send(["click": ticket, "target": target, "session": session, "mouseScope": scope,
+              "row": hit.row, "offset": hit.offset, "rowHash": digest], on: ws)
+        clickTimeout = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            self?.finishClick(ticket, accepted: nil)
+        }
+    }
+
+    private func finishClick(_ ticket: String, accepted: Bool?) {
+        guard let pendingClick, pendingClick.ticket == ticket else { return }
+        self.pendingClick = nil
+        clickTimeout?.cancel()
+        guard pendingClick.origin == menuContext else { return }
+        if accepted == true {
+            if remoteScrolling && !loadingHistory { frozen = nil }
+            UISelectionFeedbackGenerator().selectionChanged()
+        } else {
+            warnMenu(accepted == nil ? "点击未确认，请先检查终端" : "画面或权限已变化，点击未转发")
+        }
+    }
+
     @Published private(set) var replay: [String] = []
     @Published private(set) var replayIndex = 0
     @Published private(set) var remoteScrolling = false
@@ -4163,6 +4209,9 @@ final class Link: ObservableObject {
     }
 
     func disconnect(_ reason: String = "已断开连接", retainExpiry: Bool = false, keepReading: Bool = false, preservePreview: Bool = false) {
+        mouseScope = nil
+        pendingClick = nil
+        clickTimeout?.cancel()
         inputProgram = .shell
         inputOverrides.removeAll()
         temporaryOverrides.removeAll()

@@ -583,6 +583,9 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
         """记录鼠标上报 / 焦点上报开关（任一变化让 _tracked_mode_gen 自增）。"""
         changed = False
         if self._MOUSE_MODES & set(modes):
+            # Mouse tracking can stop and restart while SGR encoding stays on.
+            if not on:
+                self._phone_mouse_scope = None
             if on:
                 self._active_mouse_modes.update(self._MOUSE_MODES & set(modes))
             else:

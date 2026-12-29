@@ -168,6 +168,8 @@ struct TerminalReader: View {
         GeometryReader { area in
             ScrollViewReader { reader in
                 let revision = page?.revision
+                let origin = historyLink?.menuContext
+                let scope = historyLink?.mouseScope
                 ScrollView(wrap ? .vertical : [.horizontal, .vertical]) {
                     TerminalSurface(screen: historyLink?.remoteScrolling == true ? screen : (replayText ?? page?.text ?? frozen ?? screen),
                                     colors: historyLink?.remoteScrolling == true ? (historyLink?.colors ?? []) : (replayText == nil && page == nil ? colors : []), cursor: frozen == nil ? cursor : nil,
@@ -232,6 +234,16 @@ struct TerminalReader: View {
                                                                    screen: screen, cursor: cursor) {
                                     for _ in 0..<abs(steps) { sendKey(steps < 0 ? "left" : "right") }
                                     UISelectionFeedbackGenerator().selectionChanged()
+                                } else if enabled, !composing, !historyBlocked, !viewport.dragging,
+                                        initialSize == nil, page == nil, replayText == nil,
+                                        let link = historyLink, let origin, let scope,
+                                        frozen == nil || link.remoteScrolling,
+                                        let surface = regions.surface,
+                                        let hit = surface.mouseHit(at: surface.convert(tap.location, from: nil), screen: screen),
+                                        link.remoteScrolling || !hit.line.trimmingCharacters(in: .whitespaces).hasPrefix("› "),
+                                        !scope.isEmpty || link.remoteScrolling {
+                                    link.click(hit, scope: scope, origin: origin)
+                                    return
                                 }
                                 if enabled && frozen == nil {
                                     if let openConversation { openConversation() }

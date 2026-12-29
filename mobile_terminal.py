@@ -2608,16 +2608,59 @@ class Pairing(QDialog):
         return (getattr(screen, "_in_alt_screen", False)
                 and bool(getattr(screen, "_active_mouse_modes", set()) & {1000, 1002, 1003}))
 
-    def scroll_application(self, socket, message):
-        """Forward only a bounded wheel event, never navigation keys or raw text."""
-        ticket = message.get("history")
+    @staticmethod
+    def mouse_scope(term):
+        screen = term.screen
+        if not getattr(screen, "_active_mouse_modes", set()) & {1000, 1002, 1003}:
+            return None
+        if not getattr(term, "_mouse_click_forward_enabled", False):
+            return ""
+        # A click belongs to one buffer, reporting mode and grid geometry.
+        scope = (screen.columns, screen.lines, screen._in_alt_screen,
+                 getattr(screen, "_tracked_mode_gen", 0), getattr(screen, "_phone_alt_id", None))
+        previous = getattr(screen, "_phone_mouse_scope", None)
+        if not previous or previous[0] != scope:
+            screen._phone_mouse_scope = (scope, secrets.token_hex(12))
+        return screen._phone_mouse_scope[1]
+
+    @staticmethod
+    def click_sequence(screen, message):
+        # The phone reports a UTF-16 offset. Resolve it against actual cells,
+        # including empty continuations, rather than guessing glyph widths.
+        row, offset = message.get("row"), message.get("offset")
+        if type(row) is not int or type(offset) is not int or not 0 <= row < screen.lines or offset < 0:
+            return None
+        line = screen.buffer.get(row, {})
+        data = [cell.data if (cell := line.get(x)) is not None else " " for x in range(screen.columns)]
+        text = "".join(data).rstrip()
+        if not text or hashlib.sha256(text.encode()).hexdigest() != message.get("rowHash"):
+            return None
+        units = 0
+        for x, value in enumerate(data):
+            if not value:
+                continue
+            if units == offset:
+                if units >= len(text.encode("utf-16-le")) // 2:
+                    return None
+                prefix = f"\x1b[<0;{x + 1};{row + 1}"
+                return (prefix + "M" + prefix + "m").encode()
+            units += len(value) if value.isascii() else len(value.encode("utf-16-le")) // 2
+            if units > offset:
+                break
+        return None
+
+    def forward_mouse_event(self, socket, message):
+        """Forward a wheel step or an atomic left press/release to the live TUI."""
+        click = "click" in message
+        ticket = message.get("click" if click else "history")
         if not isinstance(ticket, str) or len(ticket) > 64:
             return
         key = self.selected
         ok = False
         if (self.modern and key == message.get("target") and self.permits(socket, key)
-                and self.scrollback.isChecked() and message.get("session") == self.session_id(key)
-                and message["wheel"] in ("up", "down") and not self.pending_launch
+                and message.get("session") == self.session_id(key)
+                and (click or (self.scrollback.isChecked() and message.get("wheel") in ("up", "down")))
+                and not self.pending_launch
                 and self.image_job is None and socket.bytesToWrite() < 65536):
             term = self.targets[key][1]
             if (not self.input_busy(term) and not getattr(term, "_native_paste_queue", None)
@@ -2626,12 +2669,18 @@ class Pairing(QDialog):
                 try:
                     screen = term.screen
                     token = getattr(screen, "_phone_alt_id", None)
-                    if (token and token == message.get("altScreen") and self.supports_phone_wheel(screen)
-                            and not getattr(term, "_is_selecting", False)):
+                    seq = None
+                    if click:
+                        scope = self.mouse_scope(term)
+                        if (scope and scope == message.get("mouseScope") and self.last
+                                and scope == self.last.get("mouseScope") and "wheel" not in message):
+                            seq = self.click_sequence(screen, message)
+                    elif token and token == message.get("altScreen") and self.supports_phone_wheel(screen):
                         button = 64 if message["wheel"] == "up" else 65
-                        seq = f"\x1b[<{button};{screen.columns // 2 + 1};{screen.lines // 2 + 1}M"
+                        seq = f"\x1b[<{button};{screen.columns // 2 + 1};{screen.lines // 2 + 1}M".encode() * 3
+                    if seq and not getattr(term, "_is_selecting", False):
                         with phone_write(term):
-                            ok = bool(term._write_to_backend(seq.encode() * 3))
+                            ok = bool(term._write_to_backend(seq))
                 finally:
                     term._screen_lock.release()
         if ok:
@@ -2641,7 +2690,8 @@ class Pairing(QDialog):
             if not self.echo_timer.isActive():
                 self.echo_timer.start(24)
             self.wheel_tail.start(90)
-        socket.sendTextMessage(json.dumps({"history": ticket, "scrolled": ok}))
+        reply = {"click": ticket, "clicked": ok} if click else {"history": ticket, "scrolled": ok}
+        socket.sendTextMessage(json.dumps(reply))
 
     def read_page(self, socket, message):
         ticket = message.get("history")
@@ -2821,8 +2871,8 @@ class Pairing(QDialog):
         if self._background_busy:
             socket.sendTextMessage('{"accepted":false}')
             return
-        if "wheel" in message:
-            self.scroll_application(socket, message)
+        if "wheel" in message or "click" in message:
+            self.forward_mouse_event(socket, message)
             return
         if "history" in message:
             self.read_page(socket, message)
@@ -3112,6 +3162,8 @@ class Pairing(QDialog):
                         frame["altScreen"] = term.screen._phone_alt_id
                         if allowed and self.supports_phone_wheel(term.screen):
                             frame["wheelEnabled"] = True
+                if self.modern and allowed and (scope := self.mouse_scope(term)) is not None:
+                    frame["mouseScope"] = scope
                 if self.modern and self.colors_enabled:
                     colors = screen_colors(term, screen)
             finally:

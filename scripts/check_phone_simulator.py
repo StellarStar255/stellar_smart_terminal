@@ -89,6 +89,8 @@ def peer(folder, *, stress=False, relay=False, soak=False):
         events = [(up, "earlier"), (down, "current")] * 11
         events += [(up, "earlier"), (up, "oldest"), (down, "earlier"), (down, "current")]
 
+        panes[1]._mouse_click_forward_enabled = True
+        events += [(up, "earlier"), (b"\x1b[<0;7;1M\x1b[<0;7;1m", "current")]
         panes[1]._phone_input = mobile.InputTurn(panes[1]._backend, None, True, protected_until=0)
         first_input = [b"sprout", b"m", b"aple", b"\r"]
         change = dialog.change_input_owner

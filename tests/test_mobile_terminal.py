@@ -3209,6 +3209,60 @@ def test_preflight_does_not_steal_session_and_stale_commit_is_rejected(share):
     a.abort()
 
 
+def test_phone_click_uses_live_cells_and_respects_pane_settings(share):
+    import hashlib
+    import pyte
+    from terminal_screen import CompatibleHistoryScreen
+
+    dialog, writes = share
+    term = dialog.terminal
+    term.screen = CompatibleHistoryScreen(42, 6, history=100)
+    stream = pyte.Stream(term.screen)
+    line = "池🌳 Garden"
+    stream.feed("\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[3;1H" + line)
+    phone, frames = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: frames)
+    dialog.approve()
+    dialog.control.setChecked(True)
+    dialog.scrollback.setChecked(False)
+    dialog.refresh()
+    wait_for(lambda: any(f.get("mouseScope") == "" for f in frames))
+    term._mouse_click_forward_enabled = True
+    dialog.refresh()
+    wait_for(lambda: any(f.get("mouseScope") for f in frames))
+    frame = next(f for f in frames if f.get("mouseScope"))
+    request = {k: frame[k] for k in ("target", "session", "mouseScope")}
+    request.update(click="tap", row=2, offset=4, rowHash=hashlib.sha256(line.encode()).hexdigest())
+
+    def click(**extra):
+        frames.clear()
+        phone.sendTextMessage(json.dumps(dict(request, **extra)))
+        wait_for(lambda: any(f.get("click") == "tap" for f in frames))
+        return next(f["clicked"] for f in frames if f.get("click") == "tap")
+
+    assert click() and click(offset=1)
+    assert writes == [b"\x1b[<0;6;3M\x1b[<0;6;3m", b"\x1b[<0;3;3M\x1b[<0;3;3m"]
+    writes.clear()
+    for invalid in (dict(row=-1), dict(row=6), dict(row=True), dict(offset=2), dict(offset=99),
+                    dict(offset=False), dict(target="old"), dict(session="old"), dict(mouseScope="old"),
+                    dict(rowHash="stale"), dict(wheel="up")):
+        assert not click(**invalid)
+    term._mouse_click_forward_enabled = False
+    assert not click()
+    term._mouse_click_forward_enabled = True
+    dialog.control.setChecked(False)
+    assert not click()
+    dialog.control.setChecked(True)
+    stream.feed("\x1b[3;1HNote")
+    assert not click()
+    stream.feed("\x1b[3;1H" + line + "\x1b[?1000l")
+    assert not click()
+    stream.feed("\x1b[?1000h")
+    assert not click()
+    assert not writes
+    phone.abort()
+
+
 def test_phone_wheel_requires_live_mouse_screen_and_control(share, monkeypatch):
     import pyte
     from terminal_screen import CompatibleHistoryScreen

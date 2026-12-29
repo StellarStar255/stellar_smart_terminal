@@ -335,9 +335,17 @@ extension Link {
                            size: 14, holdCaret: false, width: width)
             surface.layoutIfNeeded()
             let view = surface.output
+            func tap(_ word: String, in label: UITextView) -> TerminalSurface.Surface.MouseHit? {
+                let glyph = label.layoutManager.glyphIndexForCharacter(at: (label.text as NSString).range(of: word).location)
+                let box = label.layoutManager.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1),
+                                                           in: label.textContainer)
+                return surface.mouseHit(at: label.convert(CGPoint(x: box.midX, y: box.midY), to: surface), screen: source)
+            }
             let display = view.text! as NSString
             precondition(display.contains("月亮🌙\n周末开放") && display.hasSuffix(footer))
             precondition(view.originalSelection(display.range(of: "月亮🌙\n周末开放")) == pair)
+            let stackedHit = tap("周末", in: view)
+            precondition(stackedHit?.row == 2 && stackedHit?.offset == 32 && stackedHit?.line == pair)
             precondition(view.originalSelection(display.range(of: "月亮🌙")) == "月亮🌙")
             precondition(view.originalSelection(NSRange(location: 0, length: display.length)) == source)
             let value = display.range(of: "周末").location
@@ -365,6 +373,10 @@ extension Link {
                 precondition(block.contentSize.width > 400 && block.contentSize.height == block.bounds.height)
                 block.contentOffset.x = 40
                 precondition(block.label.text == grid || block.label.text == code)
+                if block.label.text == grid {
+                    let hit = tap("Kind", in: block.label)
+                    precondition(hit?.row == 5 && hit?.offset == 16)
+                }
             }
             // A pause must hide the caret without replacing the TextKit storage
             // or losing a code block's independent horizontal scroll position.
@@ -1149,6 +1161,32 @@ extension Link {
         for _ in 0..<5 { dragWheel(up: false) }
         await until { !self.loadingHistory && !self.remoteScrolling }
         precondition(frozen == nil && historyError.isEmpty)
+        stage("mouse click in live scroll mode")
+        readEarlier()
+        await until { !self.loadingHistory && self.screen?.contains("Maple earlier") == true }
+        let mouseScreen = screen!
+        surface.frame = CGRect(x: 0, y: 0, width: 300, height: 200)
+        surface.render(mouseScreen, cursor: nil, size: 14, holdCaret: false, width: 300)
+        surface.layoutIfNeeded()
+        let mouseLayout = surface.output.layoutManager
+        let glyph = mouseLayout.glyphIndexForCharacter(at: 6)
+        let box = mouseLayout.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1),
+                                           in: surface.output.textContainer)
+        let mousePoint = CGPoint(x: box.midX, y: box.midY)
+        let hit = surface.mouseHit(at: mousePoint, screen: mouseScreen)!
+        precondition(hit.row == 0 && hit.offset == 6)
+        precondition(surface.mouseHit(at: mousePoint, screen: "Changed") == nil)
+        precondition(surface.mouseHit(at: CGPoint(x: 280, y: box.midY), screen: mouseScreen) == nil)
+        let scope = mouseScope!
+        click(hit, scope: "old", origin: menuContext)
+        precondition(pendingClick == nil)
+        click(hit, scope: scope, origin: menuContext)
+        precondition(pendingClick != nil)
+        await until { self.pendingClick == nil && !self.remoteScrolling && self.screen?.contains("Maple current") == true }
+        frozen = screen
+        click(hit, scope: scope, origin: menuContext)
+        precondition(pendingClick == nil)
+        frozen = nil
         readOnly = true
         self.samples = ["First", "Second"]
         readEarlier()
