@@ -167,6 +167,7 @@ History lists submitted input separately only when it can verify the text on scr
 In the **Remote** host list, right-click a host and choose **New terminal connections**. Changes apply to newly opened SSH terminals.
 
 - **Reconnect after network loss** is on by default. After a recognized network failure, the pane retries after successive delays of 2, 5, 10, 20 and 30 seconds. Choose **Reconnect** to try immediately or **Cancel** to stop. Automatic retries pause input and never replay commands. If SSH requires a password, code or host key confirmation, check the message and sign in manually.
+- If an old connection silently drops packets, new SSH connections started from Remote probe every 5 seconds by default and typically detect the loss within about 20 seconds. Explicit host keepalive settings take precedence. To end a stalled session immediately, select its pane and choose **Terminal → Stop Session**. This cancels retries for that pane and may interrupt remote jobs running outside tmux or similar tools.
 - **Keep remote session with tmux** is off by default. Plain SSH opens a fresh shell after reconnecting. Enable tmux before starting interactive work to return to the same remote session. Each new tab or split gets its own session. If the server lacks tmux, you can choose plain SSH.
 - Keep the original pane open during recovery. Closing it stops local retries. Remote tmux sessions can remain active and appear in `tmux ls` on the server. A normal exit does not trigger automatic reconnection.
 

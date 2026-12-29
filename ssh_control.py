@@ -47,7 +47,7 @@ from PyQt6.QtCore import QObject, pyqtSignal
 
 from app_logging import get_logger
 from i18n import t
-from ssh_session import (HostConfig, RemoteEntry, verified_download_writer,
+from ssh_session import (HostConfig, RemoteEntry, ssh_keepalive_args, verified_download_writer,
                          _add_tar_upload_entries, _worth_compressing, _write_upload_tar)
 
 logger = get_logger(__name__)
@@ -56,7 +56,6 @@ logger = get_logger(__name__)
 CMD_TIMEOUT = 60
 CONNECT_TIMEOUT = 12
 LOGIN_TIMEOUT = 45          # 认证要等用户那边的堡垒机响应，给宽一点
-SERVER_ALIVE_INTERVAL = 20
 DEFAULT_KEEP_HOURS = 8
 _CHUNK = 256 * 1024         # 传输块大小（也是进度回调粒度）
 
@@ -434,7 +433,7 @@ def _master_args(cfg: HostConfig, ctl: str, persist: str, batch: bool,
         "-o", f"BatchMode={'yes' if batch else 'no'}",
         "-o", "StrictHostKeyChecking=accept-new",
         "-o", f"ConnectTimeout={CONNECT_TIMEOUT + 13}",
-        "-o", f"ServerAliveInterval={SERVER_ALIVE_INTERVAL}",
+        *ssh_keepalive_args(cfg),
         "-o", "NumberOfPasswordPrompts=1",
         "-o", "ControlMaster=yes",
         "-o", f"ControlPath={ctl}",
@@ -1167,7 +1166,7 @@ class ControlMasterSession(QObject):
             "-o", "BatchMode=yes",
             "-o", "StrictHostKeyChecking=accept-new",
             "-o", f"ConnectTimeout={CONNECT_TIMEOUT}",
-            "-o", f"ServerAliveInterval={SERVER_ALIVE_INTERVAL}",
+            *ssh_keepalive_args(self.host_config),
             # 只复用已有主连接，绝不自己去建（建了也过不了 MFA）
             "-o", "ControlMaster=no",
             "-o", f"ControlPath={ctl}",

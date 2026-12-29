@@ -1540,8 +1540,9 @@ def test_read_only_directory_keeps_original_entry(file_sessions, tmp_path, backe
         tmp_path.chmod(0o755)
 
 
-@pytest.mark.parametrize('persistent', [False, True], ids=['shell', 'tmux'])
-def test_terminal_reconnect_after_transport_loss(local_ssh, qt_app, monkeypatch, persistent):
+@pytest.mark.parametrize('persistent,stop', [(False, False), (True, False), (False, True)],
+                         ids=['shell', 'tmux', 'stop'])
+def test_terminal_reconnect_after_transport_loss(local_ssh, qt_app, monkeypatch, persistent, stop):
     """Sever a loopback relay. Only tmux should retain the original shell."""
     import select
     from dataclasses import replace
@@ -1554,6 +1555,7 @@ def test_terminal_reconnect_after_transport_loss(local_ssh, qt_app, monkeypatch,
         pytest.skip('Requires tmux')
     h = local_ssh
     sockets = []
+    blackhole = threading.Event()
 
     class Relay(socketserver.BaseRequestHandler):
         def handle(self):
@@ -1565,19 +1567,21 @@ def test_terminal_reconnect_after_transport_loss(local_ssh, qt_app, monkeypatch,
             with socket.create_connection(('127.0.0.1', h.cfg.port)) as dest:
                 try:
                     while True:
-                        incoming, _, _ = select.select([self.request, dest], [], [], 10)
+                        incoming, _, _ = select.select([self.request, dest], [], [], 45)
                         if not incoming:
                             return
                         for src in incoming:
                             chunk = src.recv(65536)
                             if not chunk:
                                 return
+                            if self.request is sockets[0] and blackhole.is_set():
+                                continue
                             (dest if src is self.request else self.request).sendall(chunk)
                 except OSError:
                     return
 
-    def wait(predicate):
-        until = time.monotonic() + 14
+    def wait(predicate, timeout=14):
+        until = time.monotonic() + timeout
         while not predicate() and time.monotonic() < until:
             QTest.qWait(25)
         assert predicate(), (len(sockets), recovery.message, recovery.connected, recovery.block_input)
@@ -1617,8 +1621,20 @@ def test_terminal_reconnect_after_transport_loss(local_ssh, qt_app, monkeypatch,
             if persistent:
                 assert os.path.exists(sock), 'SSH readiness preceded tmux startup'
             pid = probe(f'before-{persistent}')
-            sockets[0].shutdown(socket.SHUT_RDWR)
-            wait(recovery.timer.isActive)
+            # A network change can strand only the old TCP stream, without FIN/RST.
+            blackhole.set()
+            if stop:
+                term.send_text('exit\r')
+                QTest.qWait(100)
+                assert term.is_running()
+                started = time.monotonic()
+                term.stop_process()
+                assert time.monotonic() - started < 1
+                assert term._ssh_recovery is None and not term.is_running()
+                QTest.qWait(2300)
+                assert len(sockets) == 1
+                return
+            wait(recovery.timer.isActive, timeout=26)
             term.send_text('echo unexpected > bad-replay\r')
             wait(lambda: len(sockets) == 3 and recovery.connected and not recovery.block_input)
             resumed = probe(f'after-{persistent}')

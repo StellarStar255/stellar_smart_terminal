@@ -79,12 +79,12 @@ class TestBuildSshTerminalCommand(unittest.TestCase):
 
 class TestKeepAliveInjection(unittest.TestCase):
     """保活注入：ssh 默认不发应用层保活，链路被 NAT 静默回收 / 睡眠唤醒后
-    客户端察觉不到，标签页永久卡死。注入 ServerAlive* 让死链在 ~90s 内
+    客户端察觉不到，标签页永久卡死。注入 ServerAlive* 让死链在 ~20s 内
     以「Connection closed」正常收场，而不是无限等待。"""
 
     def test_keepalive_injected_by_default(self):
         cmd = build_ssh_terminal_command(HostConfig(alias='mybox', hostname='h'))
-        self.assertIn('-o ServerAliveInterval=30', cmd)
+        self.assertIn('-o ServerAliveInterval=5', cmd)
         self.assertIn('-o ServerAliveCountMax=3', cmd)
         # 必须在目标主机之前（-o 属于 ssh 自身参数）
         self.assertLess(cmd.index('ServerAliveInterval'), cmd.index('mybox'))
@@ -93,8 +93,19 @@ class TestKeepAliveInjection(unittest.TestCase):
         cfg = HostConfig(alias='zy@10.0.0.9:2222', hostname='10.0.0.9',
                          user='zy', port=2222)
         cmd = build_ssh_terminal_command(cfg)
-        self.assertIn('-o ServerAliveInterval=30', cmd)
+        self.assertIn('-o ServerAliveInterval=5', cmd)
         self.assertLess(cmd.index('ServerAliveInterval'), cmd.index('10.0.0.9'))
+
+    def test_shared_transport_uses_terminal_defaults_and_respects_config(self):
+        from ssh_control import _master_args
+        host = HostConfig(alias='library', hostname='library.example.invalid')
+        for batch in (True, False):
+            args = _master_args(host, '/tmp/control', 'yes', batch=batch, qos='ef')
+            self.assertIn('ServerAliveInterval=5', args)
+            self.assertIn('ServerAliveCountMax=3', args)
+        host.raw = {'ServerAliveInterval': '0', 'ServerAliveCountMax': '9'}
+        args = _master_args(host, '/tmp/control', 'yes', batch=True, qos='ef')
+        self.assertFalse(any(arg.startswith('ServerAlive') for arg in args))
 
     def test_user_config_not_overridden(self):
         """用户在 ~/.ssh/config 里对该主机写过的值不被命令行 -o 覆盖。"""

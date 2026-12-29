@@ -236,9 +236,9 @@ RECONNECT_BACKOFF_BASE = 1.0   # 指数退避基数（秒）：1s → 2s → 4s
 RECONNECT_COOLDOWN = 20.0
 
 # 终端里跑的 ssh CLI 的应用层保活（build_ssh_terminal_command 注入）。
-# 30s × 3 次未响应 ≈ 90s 判定链路已死并退出：足以扛过短暂抖动、睡眠唤醒，
-# 又不会让用户对着一个永远卡死的标签页干等。
-SSH_ALIVE_INTERVAL = 30
+# Only OpenSSH can distinguish an idle shell from a silent dead connection.
+# Allow several missed probes while keeping recovery within about 20 seconds.
+SSH_ALIVE_INTERVAL = 5
 SSH_ALIVE_COUNT_MAX = 3
 
 # 这些异常通常意味着底层连接断了（而非业务错误）。注意 OSError 也可能是
@@ -651,6 +651,19 @@ def build_ssh_terminal_command(host_config: "HostConfig",
     return shlex.join(ssh_terminal_args(host_config, remote_cd_path, bastion))
 
 
+def ssh_keepalive_args(host_config: HostConfig) -> list[str]:
+    """The transport owner sets the probes, including for multiplexed terminals."""
+    options = []
+    # 命令行 -o 优先级高于 ssh_config，因此只在用户没写过时才注入，
+    # 不覆盖用户对具体主机的显式调优（raw 的键由 paramiko 归一为小写）
+    raw = {str(k).lower() for k in (host_config.raw or {})}
+    for opt, val in (("ServerAliveInterval", SSH_ALIVE_INTERVAL),
+                     ("ServerAliveCountMax", SSH_ALIVE_COUNT_MAX)):
+        if opt.lower() not in raw:
+            options.extend(["-o", f"{opt}={val}"])
+    return options
+
+
 def ssh_terminal_args(host_config: HostConfig, remote_cd_path: Optional[str] = None,
                       bastion: bool = False) -> list[str]:
     """构造在本地终端里运行的交互式 ssh 参数列表（Remote 面板「打开终端」用）。
@@ -672,7 +685,7 @@ def ssh_terminal_args(host_config: HostConfig, remote_cd_path: Optional[str] = N
     另外注入 ServerAlive* 保活（用户未自行配置时）：ssh 默认不发应用层
     保活，NAT/防火墙静默回收空闲连接、或笔记本睡眠唤醒后链路已死时，
     客户端察觉不到，表现为标签页永久卡死、敲什么都没反应且无法退出。
-    有了保活，链路真死会在约 90 秒内以「Connection closed」正常收场。
+    有了保活，链路真死会在约 20 秒内以「Connection closed」正常收场。
     """
     from terminal_backend import remote_env_export_prefix
 
@@ -689,13 +702,7 @@ def ssh_terminal_args(host_config: HostConfig, remote_cd_path: Optional[str] = N
     except Exception:
         logger.debug("build_ssh_terminal_command: control path probe failed",
                      exc_info=True)
-    # 命令行 -o 优先级高于 ssh_config，因此只在用户没写过时才注入，
-    # 不覆盖用户对具体主机的显式调优（raw 的键由 paramiko 归一为小写）
-    raw = {str(k).lower() for k in (host_config.raw or {})}
-    for opt, val in (("ServerAliveInterval", SSH_ALIVE_INTERVAL),
-                     ("ServerAliveCountMax", SSH_ALIVE_COUNT_MAX)):
-        if opt.lower() not in raw:
-            ssh_args.extend(["-o", f"{opt}={val}"])
+    ssh_args.extend(ssh_keepalive_args(host_config))
     if is_config_alias:
         # ssh CLI 自动应用 ~/.ssh/config（含 ProxyJump/IdentityFile 等）
         ssh_args.append(alias)
