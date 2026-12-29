@@ -12,7 +12,7 @@ Keep several terminal tabs in one window, split the terminal into panes, or open
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.36.68 release notes](docs/releases/v1.36.68.md) — A simpler toolbar and a phone picker that remembers your selection. The updated iPhone companion lets you annotate up to six photos before sending them.
+[v1.36.69 release notes](docs/releases/v1.36.69.md) — Remote detects silent SSH disconnects sooner. Shared panes can reconnect after a network outage and stay closed when you end the master connection.
 
 ![Stellar Smart Terminal screenshot](assets/smart_terminal_example1.png)
 

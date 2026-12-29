@@ -12,7 +12,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.36.68 更新说明](docs/releases/v1.36.68.md) — 工具栏更简洁，手机共享窗口会记住上次查看的设备。更新 iPhone 配套端后，可一次拍摄或选择最多 6 张图片，逐张标注后再发送。
+[v1.36.69 更新说明](docs/releases/v1.36.69.md) — Remote 能更快识别无响应的 SSH 连接。网络中断后，共用连接的分屏可自动重连。主动退出主连接时，分屏不会再自动连回去。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 
