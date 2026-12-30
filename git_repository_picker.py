@@ -4,7 +4,7 @@ from collections import deque
 from threading import Event
 
 from PyQt6.QtCore import QRunnable, QThreadPool, QTimer, Qt, pyqtSignal
-from PyQt6.QtWidgets import QSizePolicy
+from PyQt6.QtWidgets import QSizePolicy, QStyle
 
 from git_manager import enclosing_worktree, worktree_git_dir
 from i18n import t
@@ -72,6 +72,15 @@ class GitRepositoryPicker(QuietPopupComboBox):
         self.apply_language()
         self.activated.connect(self._on_activated)
         self.scan_finished.connect(self._apply_scan)
+
+    def initStyleOption(self, option):
+        super().initStyleOption(option)
+        if option.currentText:
+            field = self.style().subControlRect(
+                QStyle.ComplexControl.CC_ComboBox, option,
+                QStyle.SubControl.SC_ComboBoxEditField, self)
+            option.currentText = self.fontMetrics().elidedText(
+                option.currentText, Qt.TextElideMode.ElideLeft, max(0, field.width() - 2))
 
     def apply_language(self):
         self.setAccessibleName(t('git.select_repository'))

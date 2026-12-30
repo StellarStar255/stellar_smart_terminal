@@ -2,7 +2,7 @@
 import time
 from functools import cached_property
 
-from PyQt6.QtCore import QTimer
+from PyQt6.QtCore import QTimer, Qt
 from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 from git_repository_picker import GitRepositoryPicker
 from git_widget import GitDiffView, GitOutputView, GitPanel
@@ -77,7 +77,7 @@ class GitPanelMixin:
         self._git_title.setStyleSheet("color: #f97316; font-weight: bold;")
         git_header_layout.addWidget(self._git_title)
 
-        self._git_single_repo = ElidedLabel()
+        self._git_single_repo = ElidedLabel(elide_mode=Qt.TextElideMode.ElideLeft)
         git_header_layout.addWidget(self._git_single_repo, 1)
         self._git_picker = GitRepositoryPicker(defaults=self._git_repository_defaults)
         self._git_picker.repository_chosen.connect(self._remember_git_repository)
