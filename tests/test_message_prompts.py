@@ -662,7 +662,16 @@ def test_translated_standard_buttons_fit_model_settings_prompt(app, language):
         box.setStandardButtons(B.Save | B.Discard | B.Cancel)
         box.setDefaultButton(B.Cancel)
         box.show()
-        app.processEvents()
+        # X11 may still report the initial 100 px window and zero-height
+        # buttons before the window manager applies MessageBox._fit_content.
+        from time import monotonic
+        deadline = monotonic() + 3
+        while True:
+            QTest.qWait(10)
+            if box.size() == box.minimumSize() and all(b.height() > 0 for b in box.buttons()):
+                break
+            if monotonic() >= deadline:
+                pytest.fail(f'Unsettled prompt: {box.size()}, requested {box.minimumSize()}')
         assert box.button(B.Discard).text() == t('git.menu_discard')
         for button in box.buttons():
             assert button.width() >= button.minimumSizeHint().width()
