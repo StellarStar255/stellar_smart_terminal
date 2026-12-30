@@ -1274,6 +1274,8 @@ class ThemeMixin:
         # 还原+清空，此时所有控件都处于未缩放基准，缩放不会复合放大）。
         if self._gui_font_size != 0:
             self._scale_gui_font_sizes(self._gui_font_size)
+        if hasattr(self, 'command_palette'):
+            self.command_palette.line_edit.setFixedHeight(self.preset_combo.sizeHint().height())
 
         # 样式变更后刷新 flow layout 高度
         if self._pinned_flow_toolbar is not None and self._pinned_flow_toolbar.isVisible():

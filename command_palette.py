@@ -216,7 +216,6 @@ class CommandPalette(QWidget):
         self.line_edit = CommandSearchEdit(self)
         self.line_edit.setPlaceholderText(placeholder)
         self.line_edit.setMinimumWidth(360)
-        self.line_edit.setFixedHeight(28)
         self.line_edit.setStyleSheet("""
             QLineEdit {
                 background-color: #16213e;
