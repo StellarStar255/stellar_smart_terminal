@@ -20,7 +20,9 @@ Keep several terminal tabs in one window, split the terminal into panes, or open
 
 ## Keep the navigator at the screen edge
 
-Choose **View → Show Floating Window Navigator**. Drag the navigator by its title bar to the screen edge and release. Hover over the handle to open the list, click a project to switch windows, then move the pointer away to tuck the list back into the edge.
+Choose **View → Show Floating Window Navigator** to switch directly to floating mode. If the navigator is already in the sidebar, you can simply uncheck **Embed in sidebar** instead.
+
+Drag the floating navigator by its title bar to the screen edge and release. Hover over the handle to reveal the list, then click a project to switch windows. The list hides when you move the pointer away.
 
 ![Dragging the navigator to the right edge, hovering over its handle, and switching from web-client to api-server](assets/navigator-edge-en.gif)
 
