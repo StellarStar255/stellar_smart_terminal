@@ -1496,9 +1496,17 @@ class _ToolbarCheckBox(QCheckBox):
     def __init__(self, *args, trail_gap=8, **kwargs):
         super().__init__(*args, **kwargs)
         self._trail_gap = trail_gap
+        self._before_separator = False
+
+    def set_before_separator(self, value):
+        if self._before_separator != value:
+            self._before_separator = value
+            self.updateGeometry()
 
     def sizeHint(self):
         s = super().sizeHint()
+        if self._before_separator:
+            return s  # Match the native Pin checkbox beside a divider.
         opt = QStyleOptionButton()
         self.initStyleOption(opt)
         # 样式给出的文字区域起点（指示器 + 间距之后）

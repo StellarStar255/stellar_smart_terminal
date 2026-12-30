@@ -1735,6 +1735,26 @@ class DirectoryNewWindowTest(unittest.TestCase):
             self.assertEqual(self.win.lang_combo.currentData(), language)
             self.assertEqual(other.start_btn.text(), i18n.TRANSLATIONS["toolbar.start"][language])
 
+    def test_toolbar_checkbox_spacing_tracks_visible_neighbours(self):
+        from PyQt6.QtWidgets import QCheckBox
+
+        win = self.win
+        first = win.image_prefix_checkbox
+        for pinned in (True, False, True):
+            win._pin_toolbar_row2 = pinned
+            win._relayout_toolbars()
+            for adjacent in (True, False, True):
+                win._apply_toolbar_config({'visible_buttons': {
+                    'image_prefix_checkbox': True, 'image_local_checkbox': adjacent,
+                    'window_nav_checkbox': False, 'icon_tint_checkbox': True,
+                }})
+                tint = win.icon_tint_checkbox
+                self.assertEqual(tint.sizeHint(), QCheckBox.sizeHint(tint))
+                if adjacent:
+                    self.assertGreater(first.sizeHint().width(), QCheckBox.sizeHint(first).width())
+                else:
+                    self.assertEqual(first.sizeHint(), QCheckBox.sizeHint(first))
+
     def test_arabic_directory_and_toolbar_layout(self):
         from i18n import get_language, set_language, t
         from PyQt6.QtWidgets import QStyle, QStyleOptionButton

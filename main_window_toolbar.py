@@ -1822,9 +1822,27 @@ class ToolbarMixin:
             for btn_name, widget in self._toolbar_buttons.items():
                 if btn_name in visible_buttons:
                     widget.setVisible(visible_buttons[btn_name])
+        self._sync_checkbox_spacing()
         # 更新 flow toolbar 高度
         if self._pinned_flow_toolbar is not None and self._pinned_flow_toolbar.isVisible():
             QTimer.singleShot(0, self._update_flow_toolbar_height)
+
+    def _sync_checkbox_spacing(self):
+        # Use visible neighbours after reordering or hiding toolbar buttons.
+        if self._pinned_flow_toolbar.isHidden():
+            bar = self.main_toolbar
+            items = ((bar.widgetForAction(a), a.isSeparator())
+                     for a in bar.actions() if a.isVisible())
+        else:
+            layout = self._flow_layout
+            widgets = (layout.itemAt(i).widget() for i in range(layout.count()))
+            items = ((w, isinstance(w, _FlowSeparator)) for w in widgets
+                     if w is not None and not w.isHidden())
+        previous = None
+        for widget, separator in items:
+            if isinstance(previous, _ToolbarCheckBox):
+                previous.set_before_separator(separator)
+            previous = widget
 
     def _get_toolbar_layout(self) -> str:
         """获取当前工具栏布局配置"""
