@@ -3225,8 +3225,11 @@ def test_reattach_alerts_only_for_new_main_screen_output(home, monkeypatch, read
     backend = h.ManagedBackend(title='Plants', tray=False)
     program = r'''
 import sys
+print("ready")
 input()
-print("ok\n" * 5200 + "FAILED archived")
+for _ in range(52):
+    print("ok\r\n" * 99 + "ok")
+print("FAILED archived")
 input()
 print("\x1b[?1049hFAILED preview\x1b[?1049l")
 print("FAILED_COUNT=0")
@@ -3239,12 +3242,20 @@ input()
         assert backend.start([sys.executable, '-u', '-c', program], home, 80, 24)
         backend.listen()
         sid = backend.sid
+        # Wait for the actual console to accept input before detaching it.
+        wait(lambda: 'ready' in str(h.request(sid, 'preview')), app)
         assert backend.write(b'go\r')
         backend.stop(detach=True)
-        wait(lambda: 'archived' in str(h.request(sid, 'preview')), app)
+        wait(lambda: not h.request(sid, 'status')['attached'], app)
+        try:
+            wait(lambda: 'archived' in str(h.request(sid, 'preview')), app, timeout=15)
+        except AssertionError:
+            frame = h.request(sid, 'probe')['screen']
+            pytest.fail(f"Missing archive marker after {len(frame['history'])} lines: "
+                        f"{h.request(sid, 'preview')['lines'][-4:]}")
         term.start_process([], cwd=home, managed=dict(sid=sid))
-        wait(lambda: term.is_running() and not term.is_starting()
-             and term._get_history_count() >= 5000, app)
+        wait(lambda: term.is_running() and not term.is_starting(), app)
+        assert term._get_history_count() >= 5000
         assert term._backend.write(b'next\r')
         wait(lambda: 'FAILED_COUNT' in str(term.screen.display), app)
         QTest.qWait(180)
