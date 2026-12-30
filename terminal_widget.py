@@ -962,6 +962,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         self._alert_rules_seen = self._ALERT_COMPILED
         self._alert_tail = ''
         self._pending_alert_word = None
+        self._alert_repaint = None
         self._alert_muted_until = 0.0
 
         # 垂直滚动条：覆盖在右缘的子控件，不参与布局（终端为自绘 widget）
@@ -1704,6 +1705,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         """新进程使用默认协议状态，保留前一个会话的主屏内容和历史。"""
         self._alert_tail = ''
         self._pending_alert_word = None
+        self._alert_repaint = None
         self._alert_muted_until = 0.0
         previous = self.screen
         if previous._in_alt_screen:
@@ -2522,27 +2524,34 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         self._pending_alert_word = None
         if self._alert_rules_seen is not rules:
             self._alert_rules_seen = rules
+            self._alert_repaint = None
             self._alert_tail = ''
             self._alert_muted_until = 0.0
         now = time.time()
         if now < self._alert_muted_until:
+            self._alert_repaint = None
             self._alert_tail = ''
             return
         # 扫描早于 pyte.feed。序列缓冲已拼好跨包的 CSI，按切屏位置划分正文。
         alt = self.screen._in_alt_screen
         start = 0
         for match in self._RE_SCREEN_SWITCH.finditer(text):
-            modes, action = match.groups()
+            modes, action, resize = match.groups()
+            if resize and alt:
+                continue
             if modes is not None and not any(
                     mode.lstrip('0') in self._ALT_MODE_PARAMS for mode in modes.split(';')):
                 continue
             if modes is not None and alt == (action == 'h'):
                 continue
-            if not alt and (start < match.start() or self._alert_tail):
+            if not alt and (start < match.start() or self._alert_tail or self._alert_repaint):
                 if self._scan_alert_segment(text[start:match.start()], now, rules, final=True):
                     return
             self._alert_tail = ''
             alt = action == 'h'
+            # ConPTY sends a home-and-repaint after a resize or a return
+            # from the alternate screen. The home CSI can arrive separately.
+            self._alert_repaint = 'home' if resize or action == 'l' else None
             start = match.end()
         if alt:
             self._alert_tail = ''
@@ -2550,7 +2559,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
             self._scan_alert_segment(text[start:], now, rules)
 
     _ALT_MODE_PARAMS = frozenset(map(str, CompatibleHistoryScreen._ALT_SCREEN_MODES))
-    _RE_SCREEN_SWITCH = re.compile(r'\x1b(?:\[\?([0-9;]+)([hl])|c)')
+    _RE_SCREEN_SWITCH = re.compile(r'\x1b(?:\[\?([0-9;]+)([hl])|c|(\[8;[0-9]+;[0-9]+t))')
 
     # 颜色可以穿过关键词，光标移动或擦除则分隔两个不相邻的文本片段。
     _RE_ALERT_EDIT = re.compile(r'[\b\v\f]|\x1b(?:[DEM8]|\[[0-9;?]*[@ABCDEFGHJKLMPSTXZ\x60adefrsu])')
@@ -2565,8 +2574,55 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         self._alert_muted_until = time.time() + self._ALERT_MUTE_SECONDS
         self.alert_matched.emit(pending[0])
 
+    def _filter_alert_repaint(self, text, final):
+        """Drop only rows already visible before a console repaint, never the whole frame."""
+        from collections import Counter
+        from utils import strip_ansi
+
+        state, self._alert_repaint = self._alert_repaint, None
+        if state == 'home':
+            if not text.startswith('\x1b[H'):
+                return text
+            text = text[3:]
+            with self._screen_lock:
+                screen = self.screen
+                grid = screen._saved_main_buffer if screen._in_alt_screen else screen.buffer
+                if grid is None:
+                    return text
+                # Read sparse cells without populating the terminal's blank cells.
+                old = Counter(''.join(row[x].data if x in row else ' '
+                                      for x in range(screen.columns)).rstrip()
+                              for row in grid.values())
+                rows = screen.lines
+            partial = ''
+        else:
+            old, rows, partial = state
+        paint, end, after = text.partition('\x1b[?25h')
+        lines = (partial + paint).split('\n')
+        result = []
+        for index, line in enumerate(lines):
+            last = index == len(lines) - 1
+            if rows <= 0:
+                result.append('\n'.join(lines[index:]))
+                break
+            plain = strip_ansi(line).rstrip()
+            if last and not end and not final and len(line) < 16384:
+                if not plain or any(n and value.startswith(plain) for value, n in old.items()):
+                    self._alert_repaint = (old, rows, line)
+                    break
+            if plain and old[plain]:
+                old[plain] -= 1
+            else:
+                result.append(line)
+            if not last:
+                result.append('\n')
+                rows -= 1
+        return ''.join(result) + end + after
+
     def _scan_alert_segment(self, text, now, rules, *, final=False):
         from utils import strip_ansi
+        if self._alert_repaint is not None:
+            text = self._filter_alert_repaint(text, final)
         text = self._RE_ALERT_EDIT.sub(' ', text)
         text = text.replace('\r\n', '\n').replace('\r', '\n')
         buf = self._alert_tail + strip_ansi(text)

@@ -198,6 +198,31 @@ class TestOutputAlerts(unittest.TestCase):
         QTest.qWait(160)
         self.assertEqual(self.hits, [])
 
+    def test_console_resize_repaint_does_not_repeat_restored_errors(self):
+        self.w.stream.feed('ok\r\nFAILED archived\r\n')
+        repaint = b'\x1b[?25l\x1b[8;24;80t\x1b[Hok\x1b[K\r\nFAILED archived\x1b[K\r\n\x1b[?25h'
+        for byte in repaint:
+            self.w._on_output(bytes([byte]))
+        self.assertEqual(self.hits, [])
+        self.w._on_output(repaint + b'FAILED new\r\n')
+        self.assertEqual(self.hits, [r'\bFAILED\b'])
+
+    def test_console_new_error_in_resize_frame_is_not_suppressed(self):
+        self.w.stream.feed('ok\r\nFAILED archived\r\n')
+        self.w._on_output(b'\x1b[?25l\x1b[8;24;80t\x1b[Hok\x1b[K\r\nFAILED archived\x1b[K\r\n'
+                          b'FAILED new\x1b[K\r\n\x1b[?25h')
+        self.assertEqual(self.hits, [r'\bFAILED\b'])
+
+    def test_console_return_repaints_archived_error_and_new_output(self):
+        self.w.stream.feed('ok\r\nFAILED archived\r\n')
+        self.w._on_output(b'\x1b[?25l\x1b[?1049h\x1b[HFAILED preview\x1b[?25h')
+        frame = b'\x1b[?25l\x1b[?1049l\x1b[HFAILED archived\x1b[K\r\nFAILED_COUNT=0\x1b[K\r\x1b[?25h'
+        for byte in frame:
+            self.w._on_output(bytes([byte]))
+        self.assertEqual(self.hits, [])
+        self.w._on_output(b'FAILED archived\r\n')
+        self.assertEqual(self.hits, [r'\bFAILED\b'])
+
     def test_invalid_pattern_skipped(self):
         TerminalWidget.set_output_alert_rules(['[bad', r'\bGOOD\b'], True)
         self.assertEqual([p for p, _ in TerminalWidget._ALERT_COMPILED],

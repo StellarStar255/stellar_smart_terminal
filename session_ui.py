@@ -161,6 +161,7 @@ def bind_frames(term, backend, request):
                 term._history_count_cached = term._history_count_locked()
                 term._alert_tail = ''
                 term._pending_alert_word = None
+                term._alert_repaint = None
                 term._tracked_mode_gen_seen = term.screen._tracked_mode_gen
             term._update_scrollback_level()
             term._clear_selection()
@@ -215,6 +216,7 @@ def start_async(term, backend, request):
                 term._history_count_cached = term._history_count_locked()
                 term._alert_tail = ''
                 term._pending_alert_word = None
+                term._alert_repaint = None
                 term._pressure_ms_per_line = 0.0
             term._update_scrollback_level()
             backend.resize(term.term_cols, term.term_rows)
