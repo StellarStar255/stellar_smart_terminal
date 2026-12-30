@@ -14,7 +14,17 @@ Keep several terminal tabs in one window, split the terminal into panes, or open
 
 [v1.36.72 release notes](docs/releases/v1.36.72.md) — Long Git repository names keep their endings, command search matches the preset selector’s height, and closing Quick Launch during text input no longer risks a crash.
 
+## Terminal overview
+
 ![Stellar Smart Terminal screenshot](assets/smart_terminal_example1.png)
+
+## Keep the navigator at the screen edge
+
+Choose **View → Show Floating Window Navigator**. Drag the navigator by its title bar to the screen edge and release. Hover over the handle to open the list, click a project to switch windows, then move the pointer away to tuck the list back into the edge.
+
+![Dragging the navigator to the right edge, hovering over its handle, and switching from web-client to api-server](assets/navigator-edge-en.gif)
+
+If the list stays open, check **Auto-hide at Screen Edge** in the navigator’s gear menu. This option is unavailable on native Wayland.
 
 ## Open another project in a new window
 
@@ -81,14 +91,6 @@ For a split, the incoming pane takes half the space by default. While dragging, 
 With several projects open and the file sidebar visible, check **Window Navigator** in the toolbar to show the window list. You can also open it from **View → Window Navigator**. Type part of a window name, such as `api`, then click `api-server` to return to that terminal and keep typing.
 
 ![Filtering the window list by api and clicking api-server to return to its terminal](assets/window-navigator-en.gif)
-
-### Keep the navigator at the screen edge
-
-Choose **View → Show Floating Window Navigator**. Drag the navigator by its title bar to the screen edge and release. Hover over the handle to open the list, click a project to switch windows, then move the pointer away to tuck the list back into the edge.
-
-![Dragging the navigator to the right edge, hovering over its handle, and switching from web-client to api-server](assets/navigator-edge-en.gif)
-
-If the list stays open, check **Auto-hide at Screen Edge** in the navigator’s gear menu. This option is unavailable on native Wayland.
 
 ## Tutorial
 
