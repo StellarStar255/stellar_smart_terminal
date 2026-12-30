@@ -3267,6 +3267,9 @@ def test_window_search_composition_precedes_navigation(windows, activate_test_wi
 
 def test_search_abbreviations_preserve_literal_matches_and_order(windows):
     _, (first, second) = windows
+    # A literal match in the checkout path would outrank an abbreviation.
+    first._window_cwd = '/demo/valley'
+    second._window_cwd = '/demo/ridge'
     first.setWindowTitle("Sunset Trail - Smart Terminal")
     second.setWindowTitle("silver_summit_trail - Smart Terminal")
     nav = first.nav_panel

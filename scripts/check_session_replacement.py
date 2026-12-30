@@ -39,6 +39,13 @@ def check_restart(root, installed, sid, pid):
         if child.poll() is None:
             child.terminate()
             child.wait(timeout=10)
+        if sys.platform == 'darwin':
+            # SIGTERM bypasses Qt cleanup. Release only this test GUI's
+            # process marker after the child has exited.
+            from window_navigator import navigator_process_marker
+            marker = navigator_process_marker(child.pid)
+            if marker.attach(marker.AccessMode.ReadOnly) and not marker.detach():
+                raise RuntimeError(marker.errorString())
     until = time.monotonic() + 10
     while host.request(sid, 'status')['attached']:
         assert time.monotonic() < until, 'Terminated GUI retained the lease'
