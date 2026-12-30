@@ -206,7 +206,7 @@ TRANSLATIONS = {
     "settings.md_default_preview_off": {"zh": "已关闭：Markdown 打开停在源码视图", "en": "Off: Markdown opens in the source view", "fr": "Désactivé : Markdown s’ouvre en code source"},
     "settings.workspace_restore": {"zh": "启动时恢复上次窗口布局", "en": "Restore workspace on startup", "fr": "Restaurer l’espace de travail au démarrage"},
     "alert.menu_toggle": {"zh": "输出提醒（Traceback/FAILED 等）", "en": "Output alerts (Traceback/FAILED, ...)", "fr": "Alertes de sortie (Traceback/FAILED, …)"},
-    "alert.menu_toggle_tooltip": {"zh": "终端输出命中规则时点亮标签橙点并提醒（后台跑测试崩了不再错过）", "en": "Light the tab badge and notify when terminal output matches an alert rule (never miss a background failure)", "fr": "Allumer l’indicateur de l’onglet et notifier quand la sortie correspond à une règle d’alerte."},
+    "alert.menu_toggle_tooltip": {"zh": "终端输出命中规则时点亮标签红点并提醒（后台跑测试崩了不再错过）", "en": "Light the tab badge and notify when terminal output matches an alert rule (never miss a background failure)", "fr": "Allumer l’indicateur de l’onglet et notifier quand la sortie correspond à une règle d’alerte."},
     "alert.menu_edit": {"zh": "编辑输出提醒规则…", "en": "Edit Output Alert Rules…", "fr": "Modifier les règles d’alerte de sortie…"},
     "alert.edit_title": {"zh": "输出提醒规则", "en": "Output Alert Rules", "fr": "Règles d’alerte de sortie"},
     "alert.edit_label": {"zh": "每行一条正则表达式；清空并确定 = 恢复默认规则", "en": "One regular expression per line; save empty to restore defaults", "fr": "Une expression régulière par ligne ; enregistrez une liste vide pour rétablir les règles par défaut."},

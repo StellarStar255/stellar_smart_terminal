@@ -19,7 +19,7 @@ class TestScrollbackPressure(unittest.TestCase):
     def _widget(self, ms_per_line=0.04):
         from terminal_widget import TerminalWidget
         w = TerminalWidget()
-        w._reflow_ms_per_line = ms_per_line  # 固定校准值便于断言
+        w._pressure_ms_per_line = ms_per_line  # 固定校准值便于断言
         return w
 
     def _feed(self, w, n):
@@ -80,21 +80,33 @@ class TestScrollbackPressure(unittest.TestCase):
         self.assertEqual(w.scrollback_level(), 0)
 
     def test_reflow_timing_calibrates(self):
-        # resize 触发 reflow 后，_reflow_ms_per_line 应为正且有限
-        w = self._widget(0.04)
-        self._feed(w, 1000)
-        w.term_cols = 100
-        w._update_terminal_size  # 不直接调（依赖布局），改为直接驱动 reflow 计时路径
         import time
-        with w._screen_lock:
-            n = w._get_history_count() + w.term_rows
-            t0 = time.perf_counter()
-            w.screen.resize(w.term_rows, 100)
-            ms = (time.perf_counter() - t0) * 1000
-        if n >= 300 and ms > 0:
-            w._reflow_ms_per_line = 0.6 * w._reflow_ms_per_line + 0.4 * (ms / n)
+        w = self._widget(0.0)
+        self.addCleanup(w.cleanup)
+        self._feed(w, 1000)
+        n = w._get_history_count() + w.term_rows
+        start = time.perf_counter()
+        w.screen.resize(w.term_rows, 100)
+        w._finish_reflow(n, (time.perf_counter() - start) * 1000)
+        self.assertGreater(w._pressure_ms_per_line, 0)
+        self.assertLess(w._pressure_ms_per_line, 10)
+
+    def test_restored_history_needs_measurement_before_warning(self):
+        from session_screen import new_screen, restore, snapshot
+        from terminal_widget import TerminalWidget
+        w = TerminalWidget()
+        self.addCleanup(w.cleanup)
+        screen, stream = new_screen(80, 24)
+        stream.feed('ok\r\n' * 5100)
+        w.screen, w.stream = restore(snapshot(screen), 80, 24)
+        w._update_scrollback_level()
+        self.assertGreaterEqual(w._get_history_count(), 5000)
+        self.assertEqual(w.scrollback_level(), 0)
+        w._finish_reflow(5100, 3)
+        self.assertEqual(w.scrollback_level(), 0)
+        w._finish_reflow(5100, 600)
+        self.assertEqual(w.scrollback_level(), 2)
         self.assertGreater(w._reflow_ms_per_line, 0)
-        self.assertLess(w._reflow_ms_per_line, 10)  # 合理范围
 
 
 if __name__ == '__main__':

@@ -67,7 +67,7 @@ class TerminalScrollSearchMixin:
         0 = 无压力（不显示点）/ 1 = 琥珀 / 2 = 红。备用屏（tmux/vim）历史不参与，
         _get_history_count() 返回 0 → 自然为 0。
         """
-        predicted_ms = self._get_history_count() * self._reflow_ms_per_line
+        predicted_ms = self._get_history_count() * self._pressure_ms_per_line
         if predicted_ms >= self._SCROLLBACK_RED_MS:
             level = 2
         elif predicted_ms >= self._SCROLLBACK_AMBER_MS:
@@ -128,7 +128,7 @@ class TerminalScrollSearchMixin:
     def scrollback_tooltip(self) -> str:
         """指示点的 tooltip：历史行数 + 预测 reflow 耗时 + 操作提示。"""
         n = self._get_history_count()
-        ms = int(n * self._reflow_ms_per_line)
+        ms = int(n * self._pressure_ms_per_line)
         return t("term.scrollback_pressure_tip", lines=n, ms=ms)
 
     def _apply_scrollbar_style(self):

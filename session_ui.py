@@ -159,7 +159,9 @@ def bind_frames(term, backend, request):
                 term._mouse_mode = term.screen._mouse_mode
                 term._focus_report_mode = term.screen._focus_report
                 term._history_count_cached = term._history_count_locked()
+                term._alert_tail = ''
                 term._tracked_mode_gen_seen = term.screen._tracked_mode_gen
+            term._update_scrollback_level()
             term._clear_selection()
             term._invalidate_render_cache()
             term.update()
@@ -210,6 +212,9 @@ def start_async(term, backend, request):
                 term._mouse_mode = term.screen._mouse_mode
                 term._focus_report_mode = term.screen._focus_report
                 term._history_count_cached = term._history_count_locked()
+                term._alert_tail = ''
+                term._pressure_ms_per_line = 0.0
+            term._update_scrollback_level()
             backend.resize(term.term_cols, term.term_rows)
             term._invalidate_render_cache()
             term.update()

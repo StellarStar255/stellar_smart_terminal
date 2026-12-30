@@ -471,7 +471,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
     _FEED_SLICE_YIELD_S = float(os.environ.get('STELLAR_FEED_SLICE_YIELD_S', '0.001'))
 
     # 输出规则提醒（进程级共享，由 MainWindow 从配置载入）：输出命中任一
-    # 正则 → alert_matched 信号（标签橙点 + 导航提醒）。典型用途：后台
+    # 正则 → alert_matched 信号（标签红点 + 导航提醒）。典型用途：后台
     # 标签里 claude 跑测试崩了（Traceback/FAILED），人在别的 tab 不知道。
     ALERT_RULES_ENABLED = True
     _ALERT_COMPILED = []          # [(pattern_str, compiled_regex)]
@@ -628,9 +628,9 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         # 手势期间的历史快照（仅 GUI 线程，见 _history_gesture）
         self._gesture_history = None
 
-        # scrollback 压力指示：实测每行 reflow 毫秒（首次 resize 前用保守默认），
-        # 与当前严重度等级。预测耗时 = 历史行数 × _reflow_ms_per_line。
+        # 调度用保守估值。压力提醒只用实测值，避免恢复长历史时直接报警。
         self._reflow_ms_per_line = 0.04
+        self._pressure_ms_per_line = 0.0
         # 异步 reflow 状态（详见类属性 _ASYNC_REFLOW_* 的注释）
         self._reflow_inflight = False   # 后台 worker 是否在跑（GUI 线程独占读写）
         self._reflow_scaling = False    # paintEvent 是否走"旧缓存贴图"模式
@@ -1164,6 +1164,8 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         if reflow_lines >= 300 and reflow_ms > 0:
             per = reflow_ms / reflow_lines
             self._reflow_ms_per_line = 0.6 * self._reflow_ms_per_line + 0.4 * per
+            previous = self._pressure_ms_per_line
+            self._pressure_ms_per_line = 0.6 * previous + 0.4 * per if previous else per
         self._update_scrollback_level()
 
         # reflow 重建了行对象、改变了历史长度：
@@ -1694,6 +1696,8 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
 
     def _reset_process_screen(self):
         """新进程使用默认协议状态，保留前一个会话的主屏内容和历史。"""
+        self._alert_tail = ''
+        self._alert_muted_until = 0.0
         previous = self.screen
         if previous._in_alt_screen:
             previous.reset_mode(1049, private=True)
@@ -1838,7 +1842,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         if '\x07' in text:
             self.interaction_requested.emit()
 
-        # 输出规则提醒：命中 Traceback/FAILED 等模式 → 标签橙点+导航提醒
+        # 输出规则提醒：命中 Traceback/FAILED 等模式 → 标签红点+导航提醒
         if text and self.ALERT_RULES_ENABLED and self._ALERT_COMPILED:
             try:
                 self._scan_output_alerts(text)
@@ -2502,13 +2506,35 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         - 备用屏幕（vim 等全屏 TUI）不扫描；
         - 命中后静默 _ALERT_MUTE_SECONDS 或直到用户按键，避免连环提醒。
         """
-        if getattr(self.screen, '_in_alt_screen', False):
-            self._alert_tail = ''
-            return
         now = time.time()
         if now < self._alert_muted_until:
             self._alert_tail = ''
             return
+        # 扫描早于 pyte.feed。序列缓冲已拼好跨包的 CSI，按切屏位置划分正文。
+        alt = self.screen._in_alt_screen
+        start = 0
+        for match in self._RE_SCREEN_SWITCH.finditer(text):
+            modes, action = match.groups()
+            if modes is not None and not any(
+                    mode.lstrip('0') in self._ALT_MODE_PARAMS for mode in modes.split(';')):
+                continue
+            if modes is not None and alt == (action == 'h'):
+                continue
+            if not alt and start < match.start():
+                if self._scan_alert_segment(text[start:match.start()], now):
+                    return
+            self._alert_tail = ''
+            alt = action == 'h'
+            start = match.end()
+        if alt:
+            self._alert_tail = ''
+        elif start < len(text):
+            self._scan_alert_segment(text[start:], now)
+
+    _ALT_MODE_PARAMS = frozenset(map(str, CompatibleHistoryScreen._ALT_SCREEN_MODES))
+    _RE_SCREEN_SWITCH = re.compile(r'\x1b(?:\[\?([0-9;]+)([hl])|c)')
+
+    def _scan_alert_segment(self, text, now):
         from utils import strip_ansi
         buf = self._alert_tail + strip_ansi(text)
         for pattern_str, rx in self._ALERT_COMPILED:
@@ -2516,8 +2542,9 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
                 self._alert_muted_until = now + self._ALERT_MUTE_SECONDS
                 self._alert_tail = ''
                 self.alert_matched.emit(pattern_str)
-                return
+                return True
         self._alert_tail = buf[-256:]
+        return False
 
     def stop_process(self, *, keep_recovery=False):
         """停止进程并清理资源"""
