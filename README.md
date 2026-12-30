@@ -12,7 +12,7 @@ Keep several terminal tabs in one window, split the terminal into panes, or open
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.36.71 release notes](docs/releases/v1.36.71.md) — Switch back and forth between your two most recently used windows with **Option + Tab** on macOS or **Alt + backtick** on Windows and Linux.
+[v1.36.72 release notes](docs/releases/v1.36.72.md) — Long Git repository names keep their endings, command search matches the preset selector’s height, and closing Quick Launch during text input no longer risks a crash.
 
 ![Stellar Smart Terminal screenshot](assets/smart_terminal_example1.png)
 

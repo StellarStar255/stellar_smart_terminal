@@ -12,7 +12,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.36.71 更新说明](docs/releases/v1.36.71.md) — 在最近使用的两个窗口之间来回切换。macOS 按 **⌥ + Tab**，Windows 和 Linux 按 **Alt + 反引号**。
+[v1.36.72 更新说明](docs/releases/v1.36.72.md) — Git 仓库名过长时保留末尾，命令搜索框与预设框等高，并修复输入法提交文字时关闭快速启动窗口可能引发的崩溃。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 
