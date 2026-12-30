@@ -47,6 +47,7 @@ NAV_ATTENTION_ROLE = Qt.ItemDataRole.UserRole + 1
 NAV_OUTPUT_ROLE = Qt.ItemDataRole.UserRole + 2
 _NAV_PULSE_ROLE = Qt.ItemDataRole.UserRole + 3
 _NAV_NUMBER_ROLE = Qt.ItemDataRole.UserRole + 4
+_NAV_TIP_ROLE = Qt.ItemDataRole.UserRole + 5
 _PULSE_EPOCH = time.monotonic()
 _MARKER_RADIUS = 4
 _LIST_MARKER_INSET = 14
@@ -546,13 +547,38 @@ class _NavigatorNameTip(QLabel):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.setTextFormat(Qt.TextFormat.RichText)
-        self.setContentsMargins(12, 8, 12, 8)
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self.keycap = QLabel(self)
+        self.keycap.setTextFormat(Qt.TextFormat.PlainText)
+        self.keycap.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._theme = _FALLBACK_THEME
 
     def apply_theme(self, theme):
         self._theme = theme
-        self.setStyleSheet(f"QLabel {{ background: transparent; color: {theme['text']}; }}")
+        self.setStyleSheet(f"background: transparent; color: {theme['text']};")
+        self.keycap.setStyleSheet(
+            f"background: {theme['bg_hover']}; color: {theme['text']};"
+            f"border: 1px solid {theme['border']}; border-radius: 5px;"
+            "padding: 1px 6px; font-weight: 600;"
+        )
+
+    def fit_content(self, keys, path, max_width):
+        self.keycap.setText(keys)
+        self.keycap.adjustSize()
+        self.keycap.setVisible(bool(keys))
+        left = 9 if keys else 12
+        if keys:
+            left += self.keycap.width() + (10 if path else 0)
+        right = 12 if path else 9
+        self.setContentsMargins(left, 0, right, 0)
+        metrics = self.fontMetrics()
+        self.setText(metrics.elidedText(path, Qt.TextElideMode.ElideMiddle,
+                                        max(0, max_width - left - right - 2)))
+        height = max(metrics.height() + 10, self.keycap.height() + 10 if keys else 0)
+        self.resize(min(max_width, left + metrics.horizontalAdvance(self.text()) + right + 2), height)
+        if keys:
+            self.keycap.move(9, (height - self.keycap.height()) // 2)
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -584,18 +610,17 @@ class NoHighlightDelegate(QStyledItemDelegate):
             self._name_tip.hide()
         self._tooltip_key = None
 
-    def _show_name_tip(self, view, text, list_rect, row):
+    def _show_name_tip(self, view, item, list_rect, row):
         if self._name_tip is None:
             self._name_tip = _NavigatorNameTip(view)
         tip = self._name_tip
         tip.apply_theme(view.ghost_theme or _FALLBACK_THEME)
-        tip.setText(text)
         screen = QApplication.screenAt(row.center()) or view.screen()
         bounds = screen.availableGeometry()
-        tip.setWordWrap(False)
-        width = min(tip.sizeHint().width(), bounds.width(), 440)
-        tip.setWordWrap(True)
-        tip.resize(width, tip.heightForWidth(width))
+        side = max(list_rect.left() - bounds.left(), bounds.right() - list_rect.right()) - 9
+        width = min(640, bounds.width(), side if side >= 240 else bounds.width())
+        keys, path = item.data(_NAV_TIP_ROLE) or ("", item.toolTip())
+        tip.fit_content(keys, path, width)
         position = self._tooltip_position(list_rect, row, tip.size(), bounds)
         if position is None:
             tip.hide()
@@ -656,7 +681,7 @@ class NoHighlightDelegate(QStyledItemDelegate):
                     if self._tooltip_key != key:
                         self._tooltip_key = key
                         row = row_rect.translated(origin)
-                        self._show_name_tip(view, item.toolTip(), list_rect, row)
+                        self._show_name_tip(view, item, list_rect, row)
                     return
         self.clear_clipped_tooltip()
 
@@ -5241,14 +5266,13 @@ class WindowNavigatorPanel(QWidget):
         # Embedded panels can omit windows on other screens, leaving gaps.
         item.setData(_NAV_NUMBER_ROLE, str(number))
         item.setText(f"{number}. {name}")
-        hints = []
-        if path:
-            hints.append(escape(str(path)))
         shortcut = getattr(self, "_number_shortcuts", {}).get(number)
+        keys = ""
         if shortcut and shortcut.isEnabled():
-            keys = escape(shortcut.key().toString(QKeySequence.SequenceFormat.NativeText))
-            hints.append(f'<small>{keys}</small>')
-        item.setToolTip("<qt>" + "<br>".join(hints) + "</qt>" if hints else "")
+            keys = shortcut.key().toString(QKeySequence.SequenceFormat.NativeText)
+        folder = " ".join(str(path).splitlines()) if path else ""
+        item.setData(_NAV_TIP_ROLE, (keys, folder))
+        item.setToolTip("   ".join(filter(None, (keys, folder))))
 
     def _update_changed_labels(self, windows, current):
         """Keep existing items when only titles or directories have changed."""
