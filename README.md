@@ -12,7 +12,7 @@ Keep several terminal tabs in one window, split the terminal into panes, or open
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.36.73 release notes](docs/releases/v1.36.73.md) — Fewer false red dots after restoring persistent terminals. Scrollback warnings follow moved panes, and Window Navigator shows shortcuts and paths on hover.
+[v1.36.74 release notes](docs/releases/v1.36.74.md) — Fewer false red dots after restoring persistent terminals. Scrollback warnings follow moved panes, and Window Navigator shows shortcuts and paths on hover.
 
 ## Terminal overview
 
