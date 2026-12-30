@@ -3264,3 +3264,40 @@ input()
         win._force_closing = True
         win.close()
         win.deleteLater()
+
+
+@pytest.mark.parametrize('patterns, enabled', [([], True), (['sprout'], True), (['sprout'], False)])
+def test_output_alert_upgrade_and_restart(home, monkeypatch, patterns, enabled):
+    from main_window import MainWindow
+    from terminal_widget import TerminalWidget
+    from utils import get_config_path
+
+    monkeypatch.setenv('STELLAR_DATA_DIR', home)
+    path = get_config_path()
+    monkeypatch.setattr(MainWindow, 'CONFIG_FILE', path)
+    monkeypatch.setattr(TerminalWidget, '_ALERT_COMPILED', [])
+    monkeypatch.setattr(TerminalWidget, 'ALERT_RULES_ENABLED', True)
+    monkeypatch.setattr('main_window.play_notify_sound', lambda *_: None)
+    path.write_text(json.dumps(dict(output_alert_patterns=patterns, output_alert_enabled=enabled)))
+    app = application()
+    for _ in range(2):
+        TerminalWidget.set_output_alert_rules(['unused'], not enabled)
+        win = MainWindow()
+        try:
+            term = win.terminal
+            hits = []
+            term.alert_matched.connect(hits.append)
+            term._on_output(b'FAILED test\r\n')
+            term._on_output(b'sprout\r\n')
+            expected = patterns or MainWindow.DEFAULT_ALERT_PATTERNS
+            assert [p for p, _ in TerminalWidget._ALERT_COMPILED] == expected
+            assert hits == ((patterns or [r'\bFAILED\b']) if enabled else [])
+            win._save_config()
+            saved = json.loads(path.read_text(encoding='utf-8'))
+            assert saved['output_alert_patterns'] == expected
+            assert saved['output_alert_enabled'] is enabled
+        finally:
+            win._force_closing = True
+            win.close()
+            win.deleteLater()
+            app.processEvents()
