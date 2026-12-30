@@ -18,6 +18,12 @@ Keep several terminal tabs in one window, split the terminal into panes, or open
 
 ![Stellar Smart Terminal screenshot](assets/smart_terminal_example1.png)
 
+## Switch projects with Window Navigator
+
+With several projects open and the file sidebar visible, check **Window Navigator** in the toolbar to show the window list. You can also open it from **View → Window Navigator**. Type part of a window name, such as `api`, then click `api-server` to return to that terminal and keep typing.
+
+![Filtering the window list by api and clicking api-server to return to its terminal](assets/window-navigator-en.gif)
+
 ## Keep the navigator at the screen edge
 
 Choose **View → Show Floating Window Navigator** to switch directly to floating mode. If the navigator is already in the sidebar, you can simply uncheck **Embed in sidebar** instead.
@@ -85,14 +91,6 @@ Use **⌘⌥⇧** on macOS or **Ctrl+Alt+Shift** on Windows and Linux with these
 A running API server keeps its port, and manual recording follows the terminal. If a move would put two servers on one tab or two recordings in one window, the preview explains the conflict and the layout stays intact.
 
 For a split, the incoming pane takes half the space by default. While dragging, hold **Shift** for one third or **⌘** (**Ctrl** on Windows and Linux) for two thirds. Keep the key down until you release the mouse.
-
-![Dragging the Changes tab out to a new window, back to the tab bar, then to the right edge for a side-by-side view](assets/drag-merge-en.gif)
-
-## Switch projects with Window Navigator
-
-With several projects open and the file sidebar visible, check **Window Navigator** in the toolbar to show the window list. You can also open it from **View → Window Navigator**. Type part of a window name, such as `api`, then click `api-server` to return to that terminal and keep typing.
-
-![Filtering the window list by api and clicking api-server to return to its terminal](assets/window-navigator-en.gif)
 
 ## Tutorial
 
