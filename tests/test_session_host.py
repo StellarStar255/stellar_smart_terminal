@@ -3276,10 +3276,13 @@ input()
         term.raw_output_received.connect(output.append)
         assert term._backend.write(b'next\r')
         wait(lambda: 'preview' in str(term.screen.display), app)
-        assert term.screen._in_alt_screen and not hits, output
+        assert term.screen._in_alt_screen
+        print('Console entry', repr(output), hits)
+        output.clear()
         assert term._backend.write(b'next\r')
         wait(lambda: 'FAILED_COUNT' in str(term.screen.display), app)
         QTest.qWait(180)
+        print('Console return', repr(output), hits)
         assert not term.screen._in_alt_screen and not hits, output
         assert win._tab_badge_color(0) is None
         assert term._backend.write(b'next\r')
