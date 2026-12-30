@@ -2326,9 +2326,14 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                         window = QApplication.activeWindow()
                         if (isinstance(focus, TerminalWidget) and isinstance(window, cls)
                                 and focus.window() is window and QApplication.activePopupWidget() is None):
-                            # 单标签时 _next_tab 会直接返回，按键仍需吞掉，避免写入终端。
+                            # Option can turn the physical grave key into a different
+                            # character before Qt resolves shortcuts (e.g. a middle dot).
                             if not event.isARepeat():
-                                window._next_tab()
+                                action = window._option_grave_action()
+                                if action is None:
+                                    window._next_tab()
+                                elif action.isEnabled():
+                                    action.trigger()
                             return None
                     if flags & int(NSEventModifierFlagCommand):
                         window = QApplication.activeWindow()
@@ -2349,6 +2354,10 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                 NSEventMaskKeyDown, _handler)
         except Exception as e:
             logger.warning(f"[backtick] 监听器安装失败: {e}")
+
+    def _option_grave_action(self):
+        key = QKeySequence("Alt+`")
+        return next((action for action in self.shortcut_actions.values() if key in action.shortcuts()), None)
 
     def _effective_shortcut(self, action_id, default_seq):
         """返回某操作当前生效的键序列（用户覆盖优先，否则默认）。"""
@@ -2465,7 +2474,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             (nat("Esc"), t("shortcuts.sc.term_close_search")),
         ]
 
-        if sys.platform == "darwin":
+        if sys.platform == "darwin" and self._option_grave_action() is None:
             terminal_rows.append((nat("Alt+`"), t("shortcuts.act.next_tab")))
 
         # 编辑器键位（file_editor.py）

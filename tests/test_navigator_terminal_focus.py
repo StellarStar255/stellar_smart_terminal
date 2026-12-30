@@ -3795,6 +3795,24 @@ def test_drag_to_stowed_handle_detaches_before_and_after_reveal(windows, activat
         panel.deleteLater()
 
 
+def press_recent_window(widget, key=None, repeat=False):
+    if key is None:
+        key = Qt.Key.Key_Tab if sys.platform == "darwin" else Qt.Key.Key_QuoteLeft
+    if QApplication.platformName() != "cocoa":
+        QTest.keyClick(widget, key, Qt.KeyboardModifier.AltModifier)
+        return
+    import objc
+    from AppKit import (NSApp, NSEvent, NSEventModifierFlagOption,
+                        NSEventTypeKeyDown, NSEventTypeKeyUp)
+    number = objc.objc_object(c_void_p=int(widget.window().winId())).window().windowNumber()
+    text, base, code = ("\t", "\t", 48) if key == Qt.Key.Key_Tab else ("·", "`", 50)
+    for kind in (NSEventTypeKeyDown, NSEventTypeKeyUp):
+        event = NSEvent.keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode_(
+            kind, (0, 0), NSEventModifierFlagOption, time.monotonic(), number, None,
+            text, base, repeat and kind == NSEventTypeKeyDown, code)
+        NSApp.postEvent_atStart_(event, False)
+
+
 def test_recent_window_toggles_by_activation_and_skips_closed(windows, activate_test_window):
     app, (first, second) = windows
     third = MainWindow()
@@ -3806,32 +3824,29 @@ def test_recent_window_toggles_by_activation_and_skips_closed(windows, activate_
             wait_for_activated_terminal(window.terminal)
 
         default = "Alt+Tab" if sys.platform == "darwin" else "Alt+`"
-        combo = QKeySequence(default)[0]
 
         def switch(source, target):
             action = source.shortcut_actions["recent_window"]
             assert action.shortcut() == QKeySequence(default)
             assert not action.autoRepeat()
-            with patch.object(source.terminal, "_write_to_backend") as write:
-                if app.platformName() == "cocoa":
-                    from AppKit import (NSApp, NSEvent, NSEventModifierFlagOption,
-                                        NSEventTypeKeyDown, NSEventTypeKeyUp)
-                    number = source._native_ns_window().windowNumber()
-                    for kind in (NSEventTypeKeyDown, NSEventTypeKeyUp):
-                        event = NSEvent.keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode_(
-                            kind, (0, 0), NSEventModifierFlagOption, 0, number, None, "\t", "\t", False, 48)
-                        NSApp.postEvent_atStart_(event, False)
-                else:
-                    QTest.keyClick(source.terminal, combo.key(), combo.keyboardModifiers())
+            with (patch.object(source.terminal, "_backend", SimpleNamespace(is_running=True)),
+                  patch.object(source.terminal, "_write_to_backend") as write):
+                press_recent_window(source.terminal)
                 wait_for_activated_terminal(target.terminal)
                 write.assert_not_called()
 
-        switch(third, first)
-        switch(first, third)
+        for _ in range(5):
+            switch(third, first)
+            switch(first, third)
         first._force_closing = True
         first.close()
         app.processEvents()
         switch(third, second)
+        third.hide()
+        with patch.object(WindowNavigatorPanel, "_activate_window") as activate:
+            second.shortcut_actions["recent_window"].trigger()
+            activate.assert_not_called()
+        assert_keyboard_reaches(second.terminal)
     finally:
         third._force_closing = True
         third.close()
@@ -3854,3 +3869,44 @@ def test_recent_window_respects_overrides_and_plain_tab(windows, activate_test_w
     with patch.object(terminal, "_write_to_backend", return_value=True) as write:
         QTest.keyClick(terminal, Qt.Key.Key_Tab)
         write.assert_called_once_with(b"\t")
+
+
+def test_recent_window_from_floating_search_restores_minimized(windows, activate_test_window):
+    _, (first, second) = windows
+    for window in (first, second):
+        activate_test_window(window)
+        window.terminal.setFocus()
+        wait_for_activated_terminal(window.terminal)
+    second._open_floating_navigator(wait_for_visit=False)
+    nav = MainWindow._global_window_navigator
+    try:
+        first.showMinimized()
+        focus_floating_search(nav, activate_test_window)
+        QTest.keyClicks(nav.search_input, "fictional")
+        press_recent_window(nav.search_input)
+        wait_for_activated_terminal(first.terminal)
+        assert not first.isMinimized()
+        assert nav.search_input.text() == "fictional"
+        press_recent_window(first.terminal)
+        wait_for_activated_terminal(second.terminal)
+    finally:
+        nav.close()
+
+
+def test_recent_window_rebound_to_option_grave(windows, activate_test_window, monkeypatch):
+    app, (first, second) = windows
+    for window in (first, second):
+        activate_test_window(window)
+        window.terminal.setFocus()
+        wait_for_activated_terminal(window.terminal)
+        monkeypatch.setattr(window, "_custom_shortcuts", {"recent_window": "Alt+`"})
+        window.shortcut_actions["recent_window"].setShortcut(QKeySequence("Alt+`"))
+        key = QKeySequence("Alt+`").toString(QKeySequence.SequenceFormat.NativeText)
+        groups = window._shortcut_cheatsheet_groups()
+        assert sum(seq == key for _, rows in groups for seq, _ in rows) == 1
+    if app.platformName() == "cocoa":
+        press_recent_window(second.terminal, Qt.Key.Key_QuoteLeft, repeat=True)
+        QTest.qWait(50)
+        assert app.activeWindow() is second
+    press_recent_window(second.terminal, Qt.Key.Key_QuoteLeft)
+    wait_for_activated_terminal(first.terminal)

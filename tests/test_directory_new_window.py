@@ -2000,6 +2000,10 @@ class DirectoryNewWindowTest(unittest.TestCase):
             scroll.ensureWidgetVisible(capture)
             capture.click()
             QTest.keyClick(capture, Qt.Key.Key_F9)
+            capture = dialog._buttons["recent_window"]
+            scroll.ensureWidgetVisible(capture)
+            capture.click()
+            QTest.keyClick(capture, Qt.Key.Key_F7)
             button.click()
 
         QTimer.singleShot(50, save)
@@ -2016,6 +2020,7 @@ class DirectoryNewWindowTest(unittest.TestCase):
                 self.assertTrue(shortcut.isEnabled())
             self.assertEqual(window.shortcut_actions["focus_tab_2"].shortcut(), QKeySequence("F8"))
             self.assertEqual(window.shortcut_actions["next_window"].shortcut(), QKeySequence("F9"))
+            self.assertEqual(window.shortcut_actions["recent_window"].shortcut(), QKeySequence("F7"))
 
     def test_saved_opacity_binding_takes_priority_over_new_window_default(self):
         import app_config
