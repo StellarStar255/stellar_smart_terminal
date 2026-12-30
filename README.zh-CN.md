@@ -12,7 +12,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.36.70 更新说明](docs/releases/v1.36.70.md) — Remote 用简短提示说明 SSH 连接问题，原始报错可展开复制。持久会话改用图钉标识，旧版默认布局的帽子按钮移到 Pin 后面。
+[v1.36.71 更新说明](docs/releases/v1.36.71.md) — 在最近使用的两个窗口之间来回切换。macOS 按 **⌥ + Tab**，Windows 和 Linux 按 **Alt + 反引号**。
 
 ![Stellar Smart Terminal 界面预览](assets/smart_terminal_example1.png)
 
