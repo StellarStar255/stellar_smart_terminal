@@ -47,7 +47,6 @@ NAV_ATTENTION_ROLE = Qt.ItemDataRole.UserRole + 1
 NAV_OUTPUT_ROLE = Qt.ItemDataRole.UserRole + 2
 _NAV_PULSE_ROLE = Qt.ItemDataRole.UserRole + 3
 _NAV_NUMBER_ROLE = Qt.ItemDataRole.UserRole + 4
-_NAV_TIP_ROLE = Qt.ItemDataRole.UserRole + 5
 _PULSE_EPOCH = time.monotonic()
 _MARKER_RADIUS = 4
 _LIST_MARKER_INSET = 14
@@ -539,15 +538,6 @@ class NavListWidget(QListWidget):
         p.end()
 
 
-def _navigator_tip_html(keys, path):
-    parts = []
-    if keys:
-        parts.append(f"<b>{escape(keys)}</b>")
-    if path:
-        parts.append(escape(path))
-    return "<qt>" + "  │  ".join(parts) + "</qt>" if parts else ""
-
-
 class _NavigatorNameTip(QLabel):
     def __init__(self, parent):
         super().__init__(parent, flags=Qt.WindowType.ToolTip
@@ -559,18 +549,6 @@ class _NavigatorNameTip(QLabel):
         self.setTextFormat(Qt.TextFormat.RichText)
         self.setContentsMargins(12, 8, 12, 8)
         self._theme = _FALLBACK_THEME
-
-    def fit_item(self, item, max_width):
-        self.setText(item.toolTip())
-        if self.sizeHint().width() > max_width and item.data(_NAV_TIP_ROLE):
-            keys, path = item.data(_NAV_TIP_ROLE)
-            # Measure the rich prefix with the actual theme and native shortcut font.
-            self.setText(_navigator_tip_html(keys, "x"))
-            metrics = self.fontMetrics()
-            available = max_width - self.sizeHint().width() + metrics.horizontalAdvance("x") - 2
-            shortened = metrics.elidedText(path, Qt.TextElideMode.ElideMiddle, max(0, available))
-            self.setText(_navigator_tip_html(keys, shortened))
-        self.resize(self.sizeHint().boundedTo(QSize(max_width, QWIDGETSIZE_MAX)))
 
     def apply_theme(self, theme):
         self._theme = theme
@@ -606,15 +584,18 @@ class NoHighlightDelegate(QStyledItemDelegate):
             self._name_tip.hide()
         self._tooltip_key = None
 
-    def _show_name_tip(self, view, item, list_rect, row):
+    def _show_name_tip(self, view, text, list_rect, row):
         if self._name_tip is None:
             self._name_tip = _NavigatorNameTip(view)
         tip = self._name_tip
         tip.apply_theme(view.ghost_theme or _FALLBACK_THEME)
+        tip.setText(text)
         screen = QApplication.screenAt(row.center()) or view.screen()
         bounds = screen.availableGeometry()
-        side_space = max(list_rect.left() - bounds.left(), bounds.right() - list_rect.right()) - 9
-        tip.fit_item(item, min(bounds.width(), side_space if side_space >= 240 else bounds.width()))
+        tip.setWordWrap(False)
+        width = min(tip.sizeHint().width(), bounds.width(), 440)
+        tip.setWordWrap(True)
+        tip.resize(width, tip.heightForWidth(width))
         position = self._tooltip_position(list_rect, row, tip.size(), bounds)
         if position is None:
             tip.hide()
@@ -675,7 +656,7 @@ class NoHighlightDelegate(QStyledItemDelegate):
                     if self._tooltip_key != key:
                         self._tooltip_key = key
                         row = row_rect.translated(origin)
-                        self._show_name_tip(view, item, list_rect, row)
+                        self._show_name_tip(view, item.toolTip(), list_rect, row)
                     return
         self.clear_clipped_tooltip()
 
@@ -5260,11 +5241,14 @@ class WindowNavigatorPanel(QWidget):
         # Embedded panels can omit windows on other screens, leaving gaps.
         item.setData(_NAV_NUMBER_ROLE, str(number))
         item.setText(f"{number}. {name}")
+        hints = []
+        if path:
+            hints.append(escape(str(path)))
         shortcut = getattr(self, "_number_shortcuts", {}).get(number)
-        keys = shortcut.key().toString(QKeySequence.SequenceFormat.NativeText) if shortcut and shortcut.isEnabled() else ""
-        folder = " ".join(str(path).splitlines()) if path else ""
-        item.setData(_NAV_TIP_ROLE, (keys, folder))
-        item.setToolTip(_navigator_tip_html(keys, folder))
+        if shortcut and shortcut.isEnabled():
+            keys = escape(shortcut.key().toString(QKeySequence.SequenceFormat.NativeText))
+            hints.append(f'<small>{keys}</small>')
+        item.setToolTip("<qt>" + "<br>".join(hints) + "</qt>" if hints else "")
 
     def _update_changed_labels(self, windows, current):
         """Keep existing items when only titles or directories have changed."""
