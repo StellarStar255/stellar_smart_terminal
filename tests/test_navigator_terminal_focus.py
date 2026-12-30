@@ -3805,7 +3805,7 @@ def test_recent_window_toggles_by_activation_and_skips_closed(windows, activate_
             window.terminal.setFocus()
             wait_for_activated_terminal(window.terminal)
 
-        default = "Alt+Tab" if sys.platform == "darwin" else "Ctrl+Alt+0"
+        default = "Alt+Tab" if sys.platform == "darwin" else "Alt+`"
         combo = QKeySequence(default)[0]
 
         def switch(source, target):
