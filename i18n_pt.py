@@ -303,6 +303,7 @@ TRANSLATIONS = {
     "menu.about_title": "Sobre",
     "menu.about_text": "Stellar Smart Terminal v{version}\n\nUm terminal inteligente construído para assistentes de codificação de IA.\n{url}",
     "window.next_window": "Próxima Janela",
+    "window.recent_window": "Voltar à última janela usada",
     "window.prev_window": "Janela Anterior",
     "window.task_output": "Saída em curso",
     "window.task_waiting": "A aguardar entrada",

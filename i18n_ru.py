@@ -303,6 +303,7 @@ TRANSLATIONS = {
     "menu.about_title": "О программе",
     "menu.about_text": "Stellar Smart Terminal v{version}\n\nТерминал для работы с ИИ-помощниками программиста.\n{url}",
     "window.next_window": "Следующее окно",
+    "window.recent_window": "Вернуться к последнему активному окну",
     "window.prev_window": "Предыдущее окно",
     "window.task_output": "Идёт вывод",
     "window.task_waiting": "Ожидают ввода",

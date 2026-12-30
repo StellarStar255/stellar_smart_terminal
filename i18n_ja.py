@@ -321,6 +321,7 @@ TRANSLATIONS = {
     "menu.about_text": "Stellar Smart Terminal v{version}\n\nAIコーディングアシスタントのためのターミナルです。\n{url}",
 
     "window.next_window": "次のウィンドウ",
+    "window.recent_window": "直前のウィンドウに戻る",
     "window.prev_window": "前のウィンドウ",
     "window.task_output": "出力中",
     "window.task_waiting": "入力待ち",

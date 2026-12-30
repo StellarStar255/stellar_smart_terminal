@@ -681,6 +681,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         super().changeEvent(event)
         if event.type() == QEvent.Type.ActivationChange:
             if self.isActiveWindow():
+                self._last_window_activation = time.monotonic_ns()
                 self._flush_pending_sidebar()
                 self._flush_window_appearance()
                 # Restoring a window only exposes its current pane.
@@ -2005,6 +2006,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         ("prev_tab", "Ctrl+Shift+Left", "shortcuts.act.prev_tab", "_prev_tab"),
         ("prev_window", "Ctrl+Shift+Up", "window.prev_window", "_cycle_to_previous_window"),
         ("next_window", "Ctrl+Shift+Down", "window.next_window", "_cycle_to_next_window"),
+        ("recent_window", "Alt+Tab" if sys.platform == "darwin" else "Ctrl+Alt+0",
+         "window.recent_window", "_switch_to_recent_window"),
         ("focus_tab_1", "Alt+1" if sys.platform == "darwin" else "", "shortcuts.act.focus_tab_1", "_focus_tab_1"),
         ("focus_tab_2", "Alt+2" if sys.platform == "darwin" else "", "shortcuts.act.focus_tab_2", "_focus_tab_2"),
         ("focus_tab_3", "Alt+3" if sys.platform == "darwin" else "", "shortcuts.act.focus_tab_3", "_focus_tab_3"),
@@ -2107,7 +2110,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         for action_id, default_seq, _label_key, slot_name in self._SHORTCUT_SPECS:
             action = QAction(self)
             if action_id.startswith("pane_") or action_id in (
-                    "toggle_navigator", "search_windows", "prev_window", "next_window", "check_pointer", "background_sessions"):
+                    "toggle_navigator", "search_windows", "prev_window", "next_window", "recent_window", "check_pointer", "background_sessions"):
                 action.setAutoRepeat(False)
             action.setShortcuts(self._shortcut_keys(action_id, default_seq))
             if action_id == "close_tab":
@@ -2233,6 +2236,16 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
     def _cycle_to_next_window(self):
         self._cycle_to_window(1)
 
+    _last_window_activation = 0
+
+    def _switch_to_recent_window(self):
+        app = QApplication.instance()
+        candidates = (w for w in WindowNavigatorPanel._visible_main_windows(app)
+                      if w is not self and w._last_window_activation)
+        target = max(candidates, key=lambda w: w._last_window_activation, default=None)
+        if target is not None:
+            self._activate_switch_target(target, _WindowSwitchHover.current)
+
     @classmethod
     def _cycle_windows(cls, direction, source=None):
         """Cycle through all visible main windows in global navigator order."""
@@ -2259,7 +2272,10 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
             current = current._viewed_window()
         cur = wins.index(current) if current in wins else next(
             (i for i, w in enumerate(wins) if w.isActiveWindow()), 0)
-        target = wins[(cur + direction) % len(wins)]
+        cls._activate_switch_target(wins[(cur + direction) % len(wins)], hover)
+
+    @staticmethod
+    def _activate_switch_target(target, hover):
         if sip.isdeleted(target):
             return
         if hover:
@@ -2268,7 +2284,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         if not hover:
             WindowNavigatorPanel._focus_window_terminal(target)
         if hover:
-            app.setActiveWindow(target)
+            QApplication.setActiveWindow(target)
             hover.refresh()
 
     _backtick_monitor = None  # NSEvent 本地监听器句柄（防 GC）
@@ -2339,7 +2355,7 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
         overrides = self._custom_shortcuts or {}
         # Explicit shortcuts saved before these defaults take priority.
         new_navigation_default = action_id in (
-            "search_windows", "prev_window", "next_window", "prev_tab", "next_tab", "opacity_up", "opacity_down", "check_pointer", "background_sessions")
+            "search_windows", "prev_window", "next_window", "recent_window", "prev_tab", "next_tab", "opacity_up", "opacity_down", "check_pointer", "background_sessions")
         if ((action_id.startswith(("focus_tab_", "pane_focus_")) or new_navigation_default)
                 and action_id not in overrides and default_seq):
             if any(QKeySequence(seq) == QKeySequence(default_seq) for seq in overrides.values()):

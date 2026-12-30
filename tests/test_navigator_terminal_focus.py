@@ -3793,3 +3793,64 @@ def test_drag_to_stowed_handle_detaches_before_and_after_reveal(windows, activat
         source._cancel_layout_drag()
         panel.close()
         panel.deleteLater()
+
+
+def test_recent_window_toggles_by_activation_and_skips_closed(windows, activate_test_window):
+    app, (first, second) = windows
+    third = MainWindow()
+    try:
+        third.show()
+        for window in (second, first, third):
+            activate_test_window(window)
+            window.terminal.setFocus()
+            wait_for_activated_terminal(window.terminal)
+
+        default = "Alt+Tab" if sys.platform == "darwin" else "Ctrl+Alt+0"
+        combo = QKeySequence(default)[0]
+
+        def switch(source, target):
+            action = source.shortcut_actions["recent_window"]
+            assert action.shortcut() == QKeySequence(default)
+            assert not action.autoRepeat()
+            with patch.object(source.terminal, "_write_to_backend") as write:
+                if app.platformName() == "cocoa":
+                    from AppKit import (NSApp, NSEvent, NSEventModifierFlagOption,
+                                        NSEventTypeKeyDown, NSEventTypeKeyUp)
+                    number = source._native_ns_window().windowNumber()
+                    for kind in (NSEventTypeKeyDown, NSEventTypeKeyUp):
+                        event = NSEvent.keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode_(
+                            kind, (0, 0), NSEventModifierFlagOption, 0, number, None, "\t", "\t", False, 48)
+                        NSApp.postEvent_atStart_(event, False)
+                else:
+                    QTest.keyClick(source.terminal, combo.key(), combo.keyboardModifiers())
+                wait_for_activated_terminal(target.terminal)
+                write.assert_not_called()
+
+        switch(third, first)
+        switch(first, third)
+        first._force_closing = True
+        first.close()
+        app.processEvents()
+        switch(third, second)
+    finally:
+        third._force_closing = True
+        third.close()
+        third.deleteLater()
+
+
+def test_recent_window_respects_overrides_and_plain_tab(windows, activate_test_window, monkeypatch):
+    _, (window, _) = windows
+    activate_test_window(window)
+    terminal = window.terminal
+    terminal.setFocus()
+    wait_for_activated_terminal(terminal)
+    default = window.shortcut_actions["recent_window"].shortcut().toString()
+    monkeypatch.setattr(window, "_custom_shortcuts", {"new_tab": default})
+    assert window._shortcut_keys("recent_window", default) == []
+    window._custom_shortcuts = {"recent_window": ""}
+    assert window._shortcut_keys("recent_window", default) == []
+    monkeypatch.setattr(terminal, "_backend", SimpleNamespace(is_running=True))
+    monkeypatch.setattr(terminal, "is_starting", lambda: False)
+    with patch.object(terminal, "_write_to_backend", return_value=True) as write:
+        QTest.keyClick(terminal, Qt.Key.Key_Tab)
+        write.assert_called_once_with(b"\t")

@@ -378,6 +378,7 @@ TRANSLATIONS = {
     "menu.about_title": {"zh": "关于", "en": "About", "fr": "À propos"},
     "menu.about_text": {"zh": "Stellar Smart Terminal v{version}\n\n面向 AI 编程助手的智能终端。\n{url}", "en": "Stellar Smart Terminal v{version}\n\nA smart terminal built for AI coding assistants.\n{url}", "fr": "Stellar Smart Terminal v{version}\n\nUn terminal intelligent conçu pour les assistants de programmation IA.\n{url}"},
     "window.next_window": {"zh": "下一个窗口", "en": "Next Window", "fr": "Fenêtre suivante"},
+    "window.recent_window": {"zh": "切回最近使用的窗口", "en": "Switch to Last Used Window", "fr": "Revenir à la dernière fenêtre utilisée"},
     "window.prev_window": {"zh": "上一个窗口", "en": "Previous Window", "fr": "Fenêtre précédente"},
     "window.task_output": {"zh": "正在输出", "en": "Producing output", "fr": "Sortie en cours"},
     "window.task_waiting": {"zh": "等待输入", "en": "Waiting for input", "fr": "En attente de saisie"},

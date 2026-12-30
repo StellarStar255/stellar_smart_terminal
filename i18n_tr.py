@@ -303,6 +303,7 @@ TRANSLATIONS = {
     "menu.about_title": "Hakkında",
     "menu.about_text": "Stellar Smart Terminal v{version}\n\nYapay zekâ destekli kodlama asistanları için akıllı terminal.\n{url}",
     "window.next_window": "Sonraki pencere",
+    "window.recent_window": "Son kullanılan pencereye dön",
     "window.prev_window": "Önceki pencere",
     "window.task_output": "Çıktı üretiyor",
     "window.task_waiting": "Girdi bekliyor",

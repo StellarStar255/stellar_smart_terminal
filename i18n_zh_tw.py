@@ -303,6 +303,7 @@ TRANSLATIONS = {
     "menu.about_title": "關於",
     "menu.about_text": "Stellar Smart Terminal v{version}\n\n面向 AI 程式設計助手的智慧終端機。\n{url}",
     "window.next_window": "下一個視窗",
+    "window.recent_window": "切回最近使用的視窗",
     "window.prev_window": "上一個視窗",
     "window.task_output": "正在輸出",
     "window.task_waiting": "等待輸入",

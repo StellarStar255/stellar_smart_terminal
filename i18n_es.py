@@ -321,6 +321,7 @@ TRANSLATIONS = {
     "menu.about_text": "Stellar Smart Terminal v{version}\n\nUn terminal diseñado para asistentes de programación con IA.\n{url}",
 
     "window.next_window": "Ventana siguiente",
+    "window.recent_window": "Volver a la última ventana usada",
     "window.prev_window": "Ventana anterior",
     "window.task_output": "Con salida activa",
     "window.task_waiting": "En espera de entrada",

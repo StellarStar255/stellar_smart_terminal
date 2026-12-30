@@ -6220,7 +6220,7 @@ class WindowNavigatorPanel(QWidget):
                 self.addAction(action)
                 self._toggle_action = action
             self._search_shortcut_actions = tuple(
-                window.shortcut_actions[key] for key in ('prev_window', 'next_window', 'search_windows'))
+                window.shortcut_actions[key] for key in ('prev_window', 'next_window', 'recent_window', 'search_windows'))
             self.apply_gui_font_scale(window._current_gui_font_scale())
         if self.window_list.viewed_window_id != target_id:
             previous_id = self.window_list.viewed_window_id
