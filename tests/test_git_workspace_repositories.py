@@ -359,6 +359,28 @@ def test_stage_and_unstage_hunk_preserve_crlf_and_unicode_separator(window, tmp_
         assert path.read_bytes() == edited
 
 
+def test_long_repository_titles_keep_suffix_and_restore_full_name(window):
+    from PyQt6.QtWidgets import QStyleOptionComboBox
+
+    name = 'botanical_collection_' * 3 + 'orchids'
+    picker = window._git_picker
+    label = window._git_single_repo
+    picker.addItems([name, 'ferns'])
+    picker.setCurrentIndex(picker.findText(name))
+    label.setText(name)
+    for width in (160, 1200, 160):
+        label.resize(width, 32)
+        picker.resize(width, 32)
+        option = QStyleOptionComboBox()
+        picker.initStyleOption(option)
+        for shown in (label.display_text(), option.currentText):
+            if width == 160:
+                assert shown != name and shown.endswith('orchids')
+            else:
+                assert shown == name
+        assert picker.currentText() == label.text() == name
+
+
 def test_single_root_title_becomes_a_picker_after_refresh(window, tmp_path):
     parent = tmp_path.resolve() / 'shelf'
     init_repo(parent)

@@ -42,6 +42,19 @@ def select(w, size):
     w.gui_font_spin.setCurrentIndex(w.gui_font_spin.findData(size))
 
 
+def test_command_search_matches_preset_after_shared_font_changes(windows):
+    app, (first, other) = windows
+    for size in (13, 8, 32, 0):
+        select(first, size)
+        wait_for_appearance(other)
+        app.processEvents()
+        for win in (first, other):
+            search = win.command_palette.line_edit
+            assert search.minimumHeight() == search.maximumHeight() == win.preset_combo.sizeHint().height()
+            if search.isVisible() and win.preset_combo.isVisible():
+                assert search.height() == win.preset_combo.height()
+
+
 class StyleCounter(QObject):
     def __init__(self):
         super().__init__()

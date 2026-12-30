@@ -3204,6 +3204,9 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
                     mw._position_quick_launch()
 
             def eventFilter(self, obj, event):
+                # Native input methods can commit text during QWidget destruction.
+                if sip.isdeleted(mw) or sip.isdeleted(mw.quick_launch_btn):
+                    return False
                 kind = event.type()
                 if obj is viewport and kind in (QEvent.Type.MouseMove, QEvent.Type.HoverMove, QEvent.Type.HoverEnter):
                     mw._ql_position_remove(event.position().toPoint())
@@ -7825,6 +7828,8 @@ class MainWindow(ThemeMixin, ToolbarMixin, ConfigMixin, ExplorerPanelMixin,
 
         # 标记进入清理阶段，防止重入
         self._closing_in_progress = True
+        # Detach the application-wide picker filter while its anchor still exists.
+        self._ql_hide()
         from mobile_terminal import release_phone_window
         release_phone_window(self)
         import layout_undo

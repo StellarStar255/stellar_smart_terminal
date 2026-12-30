@@ -601,6 +601,20 @@ class DirectoryNewWindowTest(unittest.TestCase):
                 self.assertLessEqual(footer_height, win._ql_footer.sizeHint().height() + 2)
             win._ql_hide()
 
+    def test_quick_launch_closes_before_late_input_method_commit(self):
+        from PyQt6.QtGui import QInputMethodEvent
+
+        win = self.win
+        win._show_quick_launch_menu()
+        self.assertTrue(win._ql_popup.isVisible())
+        win._force_closing = True
+        self.app.sendEvent(win, QCloseEvent())
+        self.assertFalse(win._ql_popup.isVisible())
+        event = QInputMethodEvent()
+        event.setCommitString('茶')
+        self.app.sendEvent(win._ql_search, event)
+        self.assertFalse(win._ql_popup.isVisible())
+
     def test_quick_launch_recovers_from_native_resize(self):
         if self.app.platformName() != 'cocoa':
             self.skipTest('Requires a macOS native window')
@@ -1743,6 +1757,8 @@ class DirectoryNewWindowTest(unittest.TestCase):
         for pinned in (True, False, True):
             win._pin_toolbar_row2 = pinned
             win._relayout_toolbars()
+            margins = win.gui_font_container.layout().contentsMargins()
+            self.assertEqual((margins.left(), margins.right()), (0, 0))
             for adjacent in (True, False, True):
                 win._apply_toolbar_config({'visible_buttons': {
                     'image_prefix_checkbox': True, 'image_local_checkbox': adjacent,
