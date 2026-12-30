@@ -160,6 +160,7 @@ def bind_frames(term, backend, request):
                 term._focus_report_mode = term.screen._focus_report
                 term._history_count_cached = term._history_count_locked()
                 term._alert_tail = ''
+                term._pending_alert_word = None
                 term._tracked_mode_gen_seen = term.screen._tracked_mode_gen
             term._update_scrollback_level()
             term._clear_selection()
@@ -213,6 +214,7 @@ def start_async(term, backend, request):
                 term._focus_report_mode = term.screen._focus_report
                 term._history_count_cached = term._history_count_locked()
                 term._alert_tail = ''
+                term._pending_alert_word = None
                 term._pressure_ms_per_line = 0.0
             term._update_scrollback_level()
             backend.resize(term.term_cols, term.term_rows)
@@ -255,12 +257,13 @@ def mark_tab(win, idx):
     terms = win.tab_terminals.get(idx, [])
     marked = not win.tab_widget.tabIcon(idx).isNull()
     persistent = any(managed_backend(t) for t in terms)
-    if not persistent and not marked:
-        return
-    if terms:
+    # A split can carry a pressure badge into or out of an unpinned tab.
+    if terms and (persistent or marked or getattr(win.tab_widget.widget(idx), '_scrollback_level', 0)
+                  or any(t.scrollback_level() for t in terms)):
         win._on_scrollback_pressure(terms[0])
     if not persistent:
-        win.tab_widget.setTabIcon(idx, QIcon())
+        if marked:
+            win.tab_widget.setTabIcon(idx, QIcon())
         return
     if marked:
         return

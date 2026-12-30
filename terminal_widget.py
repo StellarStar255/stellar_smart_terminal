@@ -486,9 +486,13 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
             if not p:
                 continue
             try:
-                compiled.append((p, re.compile(p)))
+                compiled.append((p, re.compile(p, re.MULTILINE)))
             except re.error as e:
                 logger.warning("invalid alert pattern %r skipped: %s", p, e)
+        # 新窗口也会加载全局配置。仅规则真的变化时才让各终端丢弃旧上下文。
+        if (cls.ALERT_RULES_ENABLED == bool(enabled)
+                and [p for p, _ in compiled] == [p for p, _ in cls._ALERT_COMPILED]):
+            return
         cls._ALERT_COMPILED = compiled
         cls.ALERT_RULES_ENABLED = bool(enabled)
 
@@ -955,7 +959,9 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
 
         # 输出规则提醒：跨块尾缓冲（模式可能被读取分块切开）+ 静默截止时刻。
         # 只由输出线程读写（单读取线程），按键解除静默来自 GUI 线程——竞态无害
+        self._alert_rules_seen = self._ALERT_COMPILED
         self._alert_tail = ''
+        self._pending_alert_word = None
         self._alert_muted_until = 0.0
 
         # 垂直滚动条：覆盖在右缘的子控件，不参与布局（终端为自绘 widget）
@@ -1697,6 +1703,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
     def _reset_process_screen(self):
         """新进程使用默认协议状态，保留前一个会话的主屏内容和历史。"""
         self._alert_tail = ''
+        self._pending_alert_word = None
         self._alert_muted_until = 0.0
         previous = self.screen
         if previous._in_alt_screen:
@@ -1986,6 +1993,10 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         if self._cleaned_up:
             return
         self._output_revision += 1
+        pending = self._pending_alert_word
+        if pending is not None:
+            # 解析可能在读取线程，定时器只在 GUI 线程启动。
+            QTimer.singleShot(100, lambda: self._finish_alert_word(pending))
         if (self._search_pending_text and self._search_bar and not self._search_bar.isHidden()
                 and not self._search_refresh_timer.isActive()):
             self._search_refresh_timer.start(450)
@@ -2122,6 +2133,7 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         sender = self.sender()
         if isinstance(sender, TerminalSignalBridge) and sender is not self._signal_bridge:
             return
+        self._finish_alert_word(self._pending_alert_word)
         self._cancel_clipboard_probes()
         self._paste_thumbnails.clear()
         self._pty_retry_timer.stop()
@@ -2506,6 +2518,12 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         - 备用屏幕（vim 等全屏 TUI）不扫描；
         - 命中后静默 _ALERT_MUTE_SECONDS 或直到用户按键，避免连环提醒。
         """
+        rules = self._ALERT_COMPILED
+        self._pending_alert_word = None
+        if self._alert_rules_seen is not rules:
+            self._alert_rules_seen = rules
+            self._alert_tail = ''
+            self._alert_muted_until = 0.0
         now = time.time()
         if now < self._alert_muted_until:
             self._alert_tail = ''
@@ -2520,8 +2538,8 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
                 continue
             if modes is not None and alt == (action == 'h'):
                 continue
-            if not alt and start < match.start():
-                if self._scan_alert_segment(text[start:match.start()], now):
+            if not alt and (start < match.start() or self._alert_tail):
+                if self._scan_alert_segment(text[start:match.start()], now, rules, final=True):
                     return
             self._alert_tail = ''
             alt = action == 'h'
@@ -2529,21 +2547,44 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         if alt:
             self._alert_tail = ''
         elif start < len(text):
-            self._scan_alert_segment(text[start:], now)
+            self._scan_alert_segment(text[start:], now, rules)
 
     _ALT_MODE_PARAMS = frozenset(map(str, CompatibleHistoryScreen._ALT_SCREEN_MODES))
     _RE_SCREEN_SWITCH = re.compile(r'\x1b(?:\[\?([0-9;]+)([hl])|c)')
 
-    def _scan_alert_segment(self, text, now):
+    # 颜色可以穿过关键词，光标移动或擦除则分隔两个不相邻的文本片段。
+    _RE_ALERT_EDIT = re.compile(r'[\b\v\f]|\x1b(?:[DEM8]|\[[0-9;?]*[@ABCDEFGHJKLMPSTXZ\x60adefrsu])')
+
+    def _finish_alert_word(self, pending):
+        if (pending is None or pending is not self._pending_alert_word
+                or self._cleaned_up or self._output_cancelled.is_set()
+                or self._alert_rules_seen is not self._ALERT_COMPILED):
+            return
+        self._pending_alert_word = None
+        self._alert_tail = ''
+        self._alert_muted_until = time.time() + self._ALERT_MUTE_SECONDS
+        self.alert_matched.emit(pending[0])
+
+    def _scan_alert_segment(self, text, now, rules, *, final=False):
         from utils import strip_ansi
+        text = self._RE_ALERT_EDIT.sub(' ', text)
+        text = text.replace('\r\n', '\n').replace('\r', '\n')
         buf = self._alert_tail + strip_ansi(text)
-        for pattern_str, rx in self._ALERT_COMPILED:
-            if rx.search(buf):
+        # 尾部多留一个前导字符供 ^、\b 等断言判断，截断点本身不能成为匹配起点。
+        start = 1 if len(self._alert_tail) > 256 else 0
+        for pattern_str, rx in rules:
+            match = rx.search(buf, start)
+            if match:
+                # 分包可能恰好把 FAILED_COUNT 切在下划线前。短暂停顿或进程
+                # 结束时仍须提示没有换行的独立单词。
+                if not final and match.end() == len(buf) and pattern_str.endswith(r'\b'):
+                    self._pending_alert_word = (pattern_str,)
+                    break
                 self._alert_muted_until = now + self._ALERT_MUTE_SECONDS
                 self._alert_tail = ''
                 self.alert_matched.emit(pattern_str)
                 return True
-        self._alert_tail = buf[-256:]
+        self._alert_tail = buf[-257:]
         return False
 
     def stop_process(self, *, keep_recovery=False):

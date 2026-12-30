@@ -108,7 +108,10 @@ class TestConfigSaveTiming(unittest.TestCase):
                     win._global_zoom_in()
                 self.assertEqual(spy.call_count, 0, "缩放应延迟落盘，而不是每按一次写一次")
                 _pump(self.app, 1.0)
-                self.assertEqual(spy.call_count, 1, "防抖到期后应只写盘一次")
+                # 之前的窗口可能已启动 QApplication 的独立工作区快照定时器。
+                saves = [call.kwargs.get('description') for call in spy.call_args_list]
+                self.assertEqual([s for s in saves if s != 'workspace checkpoint'],
+                                 ['main-window'], "缩放防抖到期后应只保存一次主窗口配置")
         finally:
             win._global_zoom_delta = 0
             timer = getattr(win, '_config_save_timer', None)

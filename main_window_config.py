@@ -109,6 +109,10 @@ class ConfigMixin:
             shutil.copy2(old_config, self.CONFIG_FILE)
         try:
             config = app_config.read_config()
+            # 首次启动没有配置文件，也要安装默认规则，避免首次保存写入空列表。
+            TerminalWidget.set_output_alert_rules(
+                config.get('output_alert_patterns') or host_class(self).DEFAULT_ALERT_PATTERNS,
+                config.get('output_alert_enabled', True))
             self._git_repository_defaults = config.get('git_repository_defaults', {})
             dock_mode = config.get('navigator_dock_mode', 'embed')
             host_class(self)._navigator_dock_mode = 'float' if dock_mode == 'float' else 'embed'
@@ -214,11 +218,6 @@ class ConfigMixin:
                 if os.environ.get('STELLAR_PARSE_OFF_GUI') is None:
                     TerminalWidget.PARSE_ON_READER_THREAD = bool(
                         config.get('parse_on_reader_thread', True))
-                # 输出规则提醒：默认模式 + 用户自定义（进程级，装到终端类上）
-                TerminalWidget.set_output_alert_rules(
-                    config.get('output_alert_patterns',
-                               host_class(self).DEFAULT_ALERT_PATTERNS),
-                    config.get('output_alert_enabled', True))
                 # 加载用户自定义快捷键覆盖
                 self._window_number_modifier = config.get('window_number_modifier', DEFAULT_NUMBER_MODIFIER)
                 ks = config.get('keyboard_shortcuts', {})

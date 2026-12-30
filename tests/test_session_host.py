@@ -3199,3 +3199,68 @@ def test_promotion_follows_moved_pane_and_retries_after_lost_connection(home, mo
             win.hide()
             win.deleteLater()
         app.processEvents()
+
+
+@pytest.mark.parametrize('reader_thread', [False, True])
+def test_reattach_alerts_only_for_new_main_screen_output(home, monkeypatch, reader_thread):
+    from main_window import MainWindow
+    from terminal_widget import TerminalWidget
+    from PyQt6.QtTest import QTest
+    from utils import get_config_path
+
+    monkeypatch.setenv('STELLAR_DATA_DIR', home)
+    monkeypatch.setattr(MainWindow, 'CONFIG_FILE', get_config_path())
+    monkeypatch.setattr(TerminalWidget, '_ALERT_COMPILED', [])
+    app = application()
+    win = MainWindow()
+    win.show()
+    app.processEvents()
+    assert [p for p, _ in TerminalWidget._ALERT_COMPILED] == MainWindow.DEFAULT_ALERT_PATTERNS
+    monkeypatch.setattr(TerminalWidget, 'PARSE_ON_READER_THREAD', reader_thread)
+    monkeypatch.setattr('main_window.play_notify_sound', lambda *_: None)
+    term = win.terminal
+    hits = []
+    term.alert_matched.connect(hits.append)
+    win._add_new_tab(tab_name='Garden')
+    backend = h.ManagedBackend(title='Plants', tray=False)
+    program = r'''
+import sys
+input()
+print("ok\n" * 5200 + "FAILED archived")
+input()
+print("\x1b[?1049hFAILED preview\x1b[?1049l")
+print("FAILED_COUNT=0")
+input()
+sys.stdout.write("FAILED")
+sys.stdout.flush()
+input()
+'''
+    try:
+        assert backend.start([sys.executable, '-u', '-c', program], home, 80, 24)
+        backend.listen()
+        sid = backend.sid
+        assert backend.write(b'go\r')
+        backend.stop(detach=True)
+        wait(lambda: 'archived' in str(h.request(sid, 'preview')), app)
+        term.start_process([], cwd=home, managed=dict(sid=sid))
+        wait(lambda: term.is_running() and not term.is_starting()
+             and term._get_history_count() >= 5000, app)
+        assert term._backend.write(b'next\r')
+        wait(lambda: 'FAILED_COUNT' in str(term.screen.display), app)
+        QTest.qWait(180)
+        assert hits == []
+        assert win._tab_badge_color(0) is None
+        assert term._backend.write(b'next\r')
+        wait(lambda: win._tab_badge_color(0) == '#ef4444', app)
+        assert hits == [r'\bFAILED\b']
+        assert win._nav_attention_terms[term] == 'alert'
+        win.tab_widget.setCurrentIndex(0)
+        win._acknowledge_view(term)
+        assert term not in win._nav_attention_terms
+        assert win._tab_badge_color(0) is None
+    finally:
+        term.stop_process()
+        backend.stop()
+        win._force_closing = True
+        win.close()
+        win.deleteLater()

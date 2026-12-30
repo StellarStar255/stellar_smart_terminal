@@ -123,6 +123,81 @@ class TestOutputAlerts(unittest.TestCase):
         self.app.processEvents()
         self.assertEqual(len(self.hits), 1)
 
+    def test_cursor_edits_do_not_join_unrelated_text(self):
+        for control in (b'\r', b'\b', b'\x1b[2J', b'\x1b[2K', b'\x1b[5;2H',
+                        b'\x1b[A', b'\x1b[10G', b'\x1bD'):
+            with self.subTest(control=control):
+                for byte in b'FAIL' + control + b'ED\r\n':
+                    self.w._on_output(bytes([byte]))
+                self.assertEqual(self.hits, [])
+
+    def test_tail_truncation_does_not_create_a_word_or_line_start(self):
+        TerminalWidget.set_output_alert_rules([r'\bFAILED\b', '^fatal:'], True)
+        for word in (b'FAILED', b'fatal:'):
+            self.w._on_output(b'X' + word.ljust(256))
+            self.w._on_output(b'\r\n')
+            self.assertEqual(self.hits, [])
+        self.w._on_output(b'x' * 400 + b' FAIL')
+        self.w._on_output(b'ED build\r\n')
+        self.assertEqual(self.hits, [r'\bFAILED\b'])
+
+    def test_line_start_after_previous_output(self):
+        TerminalWidget.set_output_alert_rules(['^fatal:'], True)
+        self.w._on_output(b'info\r\n\x1b[31mfa')
+        self.w._on_output(b'tal: missing item\x1b[0m\r\n')
+        self.assertEqual(self.hits, ['^fatal:'])
+
+    def test_rule_changes_discard_old_text_and_mute(self):
+        self.w._on_output(b'FAIL')
+        TerminalWidget.set_output_alert_rules(DEFAULTS, False)
+        self.w._on_output(b' other output ')
+        TerminalWidget.set_output_alert_rules(DEFAULTS, True)
+        self.w._on_output(b'ED\r\n')
+        self.assertEqual(self.hits, [])
+        self.w._on_output(b'FAILED build\r\n')
+        TerminalWidget.set_output_alert_rules(['warning'], True)
+        self.w._on_output(b'warning\r\n')
+        self.assertEqual(self.hits, [r'\bFAILED\b', 'warning'])
+
+    def test_same_rules_keep_inflight_match_and_mute(self):
+        self.w._on_output(b'FAIL')
+        TerminalWidget.set_output_alert_rules(DEFAULTS, True)
+        self.w._on_output(b'ED\r\n')
+        TerminalWidget.set_output_alert_rules(DEFAULTS, True)
+        self.w._on_output(b'FAILED again\r\n')
+        self.assertEqual(self.hits, [r'\bFAILED\b'])
+
+    def test_packet_end_is_not_a_word_boundary(self):
+        from PyQt6.QtTest import QTest
+        data = b'FAILED\x1b[0m_COUNT=0\r\n'
+        for cut in range(len(data) + 1):
+            self.w._on_output(data[:cut])
+            self.app.processEvents()
+            self.w._on_output(data[cut:])
+        QTest.qWait(160)
+        self.assertEqual(self.hits, [])
+        self.w._on_output(b'FAILED')
+        QTest.qWait(160)
+        self.assertEqual(self.hits, [r'\bFAILED\b'])
+
+    def test_pending_word_finalized_on_screen_change_or_exit(self):
+        self.w._on_output(b'FAILED')
+        self.w._on_output(b'\x1b[?1049h')
+        self.assertEqual(len(self.hits), 1)
+        self.w._reset_process_screen()
+        self.w._on_output(b'FAILED')
+        self.w._on_process_finished(1)
+        self.assertEqual(len(self.hits), 2)
+
+    def test_pending_word_does_not_cross_reset_or_disable(self):
+        from PyQt6.QtTest import QTest
+        self.w._on_output(b'FAILED')
+        self.w._reset_process_screen()
+        self.w._on_output(b'FAILED')
+        TerminalWidget.set_output_alert_rules(DEFAULTS, False)
+        QTest.qWait(160)
+        self.assertEqual(self.hits, [])
+
     def test_invalid_pattern_skipped(self):
         TerminalWidget.set_output_alert_rules(['[bad', r'\bGOOD\b'], True)
         self.assertEqual([p for p, _ in TerminalWidget._ALERT_COMPILED],

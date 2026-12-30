@@ -15,7 +15,7 @@ from PyQt6.QtWidgets import QApplication, QToolTip
 
 from main_window import MainWindow
 from utils import get_config_path
-from window_navigator import NAV_ATTENTION_ROLE, NAV_OUTPUT_ROLE, WindowNavigatorPanel
+from window_navigator import NAV_ATTENTION_ROLE, NAV_OUTPUT_ROLE, WindowNavigatorPanel, _NAV_TIP_ROLE
 
 
 _APP = None
@@ -875,7 +875,9 @@ def test_duplicate_directories_show_distinguishing_parents(panels, tmp_path):
         nav._force_refresh()
         assert row(nav, first).text().endswith('server · ' + os.path.join('A & B', 'tools'))
         assert row(nav, second).text().endswith('server · ' + os.path.join('Garden', 'tools'))
-        assert 'A &amp; B' in row(nav, first).toolTip()
+        # The keycap and path are rendered as separate plain-text labels.
+        assert row(nav, first).data(_NAV_TIP_ROLE)[1] == first._window_cwd
+        assert row(nav, first).toolTip().endswith(first._window_cwd)
         nav.search_input.setText('garden')
         assert row(nav, first).isHidden()
         assert nav.window_list.currentItem() is row(nav, second)
@@ -1652,3 +1654,19 @@ def test_handle_recovers_when_release_is_swallowed(panels, activate_test_window)
         assert tab.geometry() == original and not panel.isVisible()
         pointer.return_value = original.center()
         wait_for(panel.isVisible)
+
+
+def test_scrollback_badge_follows_pane_between_windows(panels):
+    first, second, _, _ = panels
+    with patch.object(first, '_start_split_process'):
+        first._split_current_tab()
+    moving = first.tab_terminals[0][-1]
+    moving._scrollback_level = 2
+    moving.scrollback_pressure_changed.emit(2)
+    assert first._tab_badge_color(0) == '#e0524c'
+    assert second._move_pane_next_to(first, moving, second.terminal, Qt.Orientation.Horizontal, False)
+    assert first._tab_badge_color(0) is None
+    assert second._tab_badge_color(0) == '#e0524c'
+    moving._scrollback_level = 0
+    moving.scrollback_pressure_changed.emit(0)
+    assert second._tab_badge_color(0) is None
