@@ -1384,7 +1384,8 @@ class GitCommitWidget(QFrame):
             label = "⚠ " + label.removeprefix("✨ ")
         icon = self._stop_hover_icon if self.generate_btn.underMouse() else self._stop_icon
         self.generate_btn.setIcon(icon if generating else QIcon())
-        self.generate_btn.setText(t("git.cancel_generation") if generating else label)
+        # Match the space after ✨ in the idle label.
+        self.generate_btn.setText(" " + t("git.cancel_generation") if generating else label)
         self.generate_btn.setToolTip(t("git.generating") if generating else t("git.generate_msg_tooltip"))
 
     def set_message(self, text: str):
