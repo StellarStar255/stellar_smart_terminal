@@ -1030,7 +1030,7 @@ class ToolbarMixin:
         # --- GUI 字体大小（容器：标签 + SpinBox） ---
         self.gui_font_container = QWidget()
         gui_font_layout = QHBoxLayout(self.gui_font_container)
-        gui_font_layout.setContentsMargins(4, 0, 0, 0)
+        gui_font_layout.setContentsMargins(0, 0, 0, 0)
         gui_font_layout.setSpacing(4)
 
         self.gui_font_label = QLabel(t("toolbar.gui_font_label"))
