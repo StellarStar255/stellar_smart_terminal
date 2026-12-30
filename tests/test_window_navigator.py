@@ -338,6 +338,39 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 self.assertEqual((horizontal.maximum(), vertical.maximum()), (0, 0))
                 panel.close()
 
+    def test_name_tip_single_line(self):
+        from types import SimpleNamespace
+        from PyQt6.QtGui import QShortcut
+        from PyQt6.QtWidgets import QListWidgetItem
+        from window_navigator import WindowNavigatorPanel, _NavigatorNameTip
+
+        tip = _NavigatorNameTip(None)
+        _use_windows_ui_font(self, tip)
+        shortcut = QShortcut("Ctrl+1", tip)
+        panel = SimpleNamespace(_number_shortcuts={1: shortcut})
+        item = QListWidgetItem()
+        for keys in ("Ctrl+1", "Alt+1"):
+            shortcut.setKey(keys)
+            native = shortcut.key().toString(shortcut.key().SequenceFormat.NativeText)
+            WindowNavigatorPanel._set_row_label(panel, item, 1, "Atlas", "/A&B/<map>")
+            tip.fit_item(item, 600)
+            self.assertEqual(tip.text(), f"<qt><b>{native}</b>  │  /A&amp;B/&lt;map&gt;</qt>")
+            height = tip.height()
+            folder = "/atlas/" + "地图/" * 80 + "index"
+            WindowNavigatorPanel._set_row_label(panel, item, 1, "Atlas", folder)
+            tip.fit_item(item, 260)
+            self.assertIn(f"<b>{native}</b>  │  /", tip.text())
+            self.assertIn("…", tip.text())
+            self.assertTrue(tip.text().endswith("index</qt>"))
+            self.assertLessEqual(tip.sizeHint().width(), 260)
+            self.assertEqual(tip.height(), height)
+            self.assertIn(folder, item.toolTip())
+        shortcut.setEnabled(False)
+        WindowNavigatorPanel._set_row_label(panel, item, 1, "Atlas", "/atlas")
+        self.assertEqual(item.toolTip(), "<qt>/atlas</qt>")
+        WindowNavigatorPanel._set_row_label(panel, item, 1, "Atlas", None)
+        self.assertFalse(item.toolTip())
+
     def test_name_tip_placement_at_screen_edges(self):
         from PyQt6.QtCore import QRect, QSize
         from window_navigator import NoHighlightDelegate
@@ -408,9 +441,9 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                     self.assertEqual(show.called, clipped)
                     self.app.sendEvent(view.viewport(), event)
                     show.assert_called_once()
-                    self.assertIn(windows[0]._window_cwd, show.call_args.args[1])
+                    self.assertIs(show.call_args.args[1], item)
+                    self.assertIn(windows[0]._window_cwd, item.toolTip())
                     if clipped:
-                        self.assertEqual(show.call_args.args[1], item.toolTip())
                         for offset in (2, 4, 1):
                             pos = pt + QPoint(offset, 0)
                             global_pos = view.viewport().mapToGlobal(pos)
@@ -444,7 +477,8 @@ class TestWindowNavigatorExtraction(unittest.TestCase):
                 self.app.sendEvent(view.viewport(), move)
             tip = view.itemDelegate()._name_tip
             self.assertTrue(tip.isVisible())
-            self.assertEqual(tip.text(), '<qt>' + windows[0]._window_cwd + '</qt>')
+            self.assertFalse(tip.wordWrap())
+            self.assertIn('workspace</qt>', tip.text())
             self.assertTrue(tip.windowFlags() & Qt.WindowType.WindowTransparentForInput)
             self.assertTrue(tip.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents))
             image = tip.grab().toImage()
