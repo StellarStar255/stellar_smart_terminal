@@ -3224,22 +3224,37 @@ def test_reattach_alerts_only_for_new_main_screen_output(home, monkeypatch, read
     win._add_new_tab(tab_name='Garden')
     backend = h.ManagedBackend(title='Plants', tray=False)
     program = r'''
-import sys
+import os, sys
+if os.name == 'nt':
+    # A Windows console program must opt into virtual terminal processing
+    # before writing the alternate-screen controls.
+    import ctypes, msvcrt
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    sys.stdout = open('CONOUT$', 'w', buffering=1)
+    handle = wintypes.HANDLE(msvcrt.get_osfhandle(sys.stdout.fileno()))
+    mode = wintypes.DWORD()
+    if not kernel.GetConsoleMode(handle, ctypes.byref(mode)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    if not kernel.SetConsoleMode(handle, mode.value | 0x5):
+        raise ctypes.WinError(ctypes.get_last_error())
 print("ready")
 input()
 for _ in range(52):
     print("ok\r\n" * 99 + "ok")
 print("FAILED archived")
 input()
-print("\x1b[?1049hFAILED preview\x1b[?1049l")
-print("FAILED_COUNT=0")
+print("\x1b[?1049hFAILED preview")
+input()
+print("\x1b[?1049lFAILED_COUNT=0")
 input()
 sys.stdout.write("FAILED")
 sys.stdout.flush()
 input()
 '''
     try:
-        assert backend.start([sys.executable, '-u', '-c', program], home, 80, 24)
+        interpreter = sys._base_executable if os.name == 'nt' else sys.executable
+        assert backend.start([interpreter, '-u', '-c', program], home, 80, 24)
         backend.listen()
         sid = backend.sid
         # Wait for the actual console to accept input before detaching it.
@@ -3256,10 +3271,16 @@ input()
         term.start_process([], cwd=home, managed=dict(sid=sid))
         wait(lambda: term.is_running() and not term.is_starting(), app)
         assert term._get_history_count() >= 5000
+        output = []
+        term._api_output_enabled = True
+        term.raw_output_received.connect(output.append)
+        assert term._backend.write(b'next\r')
+        wait(lambda: 'preview' in str(term.screen.display), app)
+        assert term.screen._in_alt_screen and not hits, output
         assert term._backend.write(b'next\r')
         wait(lambda: 'FAILED_COUNT' in str(term.screen.display), app)
         QTest.qWait(180)
-        assert hits == []
+        assert not term.screen._in_alt_screen and not hits, output
         assert win._tab_badge_color(0) is None
         assert term._backend.write(b'next\r')
         wait(lambda: win._tab_badge_color(0) == '#ef4444', app)
