@@ -1470,7 +1470,7 @@ class Pairing(QDialog):
 
     def start_tab(self, socket, message):
         from dialogs import get_terminal_shell
-        from local_ai_cli import executable
+        from local_ai_cli import executable, interactive_command
         key, kind, project = (message.get(k) for k in ("target", "launch", "project"))
         if (not self.modern or not self.permits_launch(socket, key)
                 or not isinstance(project, str) or project not in self.projects
@@ -1492,12 +1492,20 @@ class Pairing(QDialog):
         except (OSError, RuntimeError):
             socket.sendTextMessage(json.dumps({"accepted": False, "reason": "项目目录已变化，请在电脑重新授权"}))
             return
-        command = [get_terminal_shell()] if kind == "shell" else [executable("codex")]
-        if not command[0]:
-            socket.sendTextMessage(json.dumps({"accepted": False, "reason": "电脑未找到 Codex CLI"}))
-            return
-        if sys.platform == "win32" and kind == "codex" and command[0].lower().endswith((".cmd", ".bat")):
-            command = [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", command[0]]
+        if kind == "shell":
+            command = [get_terminal_shell()]
+        else:
+            binary = executable("codex")
+            if not binary:
+                socket.sendTextMessage(json.dumps({"accepted": False, "reason": "电脑未找到 Codex CLI"}))
+                return
+            try:
+                command = interactive_command(binary)
+            except FileNotFoundError:
+                socket.sendTextMessage(json.dumps({"accepted": False, "reason": "电脑已找到 Codex，但找不到所需的 Node.js，请检查安装和 PATH"}))
+                return
+            if sys.platform == "win32" and binary.lower().endswith((".cmd", ".bat")):
+                command = [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", binary]
         name = (folder.name or str(folder)) + (" · Codex" if kind == "codex" else " · Shell")
         self.open_phone_tab(socket, key, folder, name, command, window=owner)
 

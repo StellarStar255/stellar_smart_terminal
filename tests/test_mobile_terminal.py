@@ -3636,6 +3636,7 @@ def test_window_list_and_launch_in_named_window(share, tmp_path, monkeypatch, ki
     child.start_process = start
     monkeypatch.setattr("dialogs.get_terminal_shell", lambda: "sample-shell")
     monkeypatch.setattr("local_ai_cli.executable", lambda _: "sample-cli")
+    monkeypatch.setattr("local_ai_cli._search_path", lambda: str(garden))
     try:
         dialog.multiple.setChecked(True)
         dialog.control.setChecked(True)
@@ -3692,7 +3693,10 @@ def test_window_list_and_launch_in_named_window(share, tmp_path, monkeypatch, ki
             assert not any(frame.get("created") for frame in frames)
             return
         wait_for(lambda: any(frame.get("created") for frame in frames))
-        assert launched == [(["sample-shell" if kind == "shell" else "sample-cli"], str(garden))]
+        expected = ["sample-shell" if kind == "shell" else "sample-cli"]
+        if kind == "codex" and os.name == "posix":
+            expected = ["/usr/bin/env", "PATH=" + str(garden), *expected]
+        assert launched == [(expected, str(garden))]
         assert dialog.targets[dialog.selected][0] is other
         assert dialog.pane_info(dialog.selected)["windowID"] == first["id"]
         assert dialog.terminal is term and not writes
@@ -3730,7 +3734,9 @@ def test_window_folder_alias_and_scope(share, tmp_path):
     assert not dialog.window_rows(True)[0]["project"]
 
 
-def test_native_window_picker_starts_shell_in_authorized_window(share, tmp_path, monkeypatch):
+@pytest.mark.parametrize("kind", ["shell", pytest.param("codex", marks=pytest.mark.skipif(
+    os.name != "posix", reason="Unix env shebang"))])
+def test_native_window_picker_starts_in_authorized_window(share, tmp_path, monkeypatch, kind):
     """Exercise the actual navigator, consent dialog, loopback protocol and PTY."""
     from pathlib import Path
     from PyQt6.QtCore import QTimer
@@ -3786,11 +3792,30 @@ def test_native_window_picker_starts_shell_in_authorized_window(share, tmp_path,
         assert not rows["Terrace"]["project"]
         selected = rows["Workshop"]
         previous = destination.tab_widget.currentWidget()
-        phone.sendTextMessage(json.dumps(dict(launch="shell", target=dialog.selected,
+        if kind == "codex":
+            # Simulate a desktop launched without the CLI's installation directory on PATH.
+            tools = tmp_path / "Music Tools"
+            tools.mkdir()
+            binary = tools / "codex"
+            binary.write_text("#!/usr/bin/env node\n")
+            binary.chmod(0o755)
+            monkeypatch.setenv("PATH", "/usr/bin:/bin")
+            monkeypatch.setattr("local_ai_cli._search_path", lambda: str(tools))
+            request = dict(launch=kind, target=dialog.selected, window=selected["id"], project=selected["project"])
+            phone.sendTextMessage(json.dumps(request))
+            wait_for(lambda: any("Node.js" in f.get("reason", "") for f in frames))
+            assert destination.tab_widget.count() == 1
+            node = tools / "node"
+            node.write_text('#!/bin/sh\nprintf ready > music-ready\nexec /bin/cat\n')
+            node.chmod(0o755)
+        phone.sendTextMessage(json.dumps(dict(launch=kind, target=dialog.selected,
                                               window=selected["id"], project=selected["project"])))
         wait_for(lambda: any(f.get("created") for f in frames))
         actual, child, _ = dialog.targets[dialog.selected]
         assert actual is destination and child.is_running()
+        if kind == "codex":
+            wait_for(lambda: (tmp_path / "Workshop" / "music-ready").exists())
+            assert os.environ["PATH"] == "/usr/bin:/bin"
         assert Path(child._working_dir).resolve() == (tmp_path / "Workshop").resolve()
         assert destination.tab_widget.currentWidget() is previous
         assert dialog.pane_info(dialog.selected)["windowID"] == selected["id"]

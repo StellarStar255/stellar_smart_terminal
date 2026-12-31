@@ -422,3 +422,14 @@ def test_old_unsupported_effort_uses_displayed_default(app, monkeypatch):
     finally:
         d.reject()
         d.deleteLater()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Unix executable discovery")
+def test_interactive_native_cli_does_not_require_node(tmp_path, monkeypatch):
+    tools = tmp_path / "Studio Tools"
+    tools.mkdir()
+    binary = tools / "codex"
+    binary.symlink_to("/bin/echo")
+    monkeypatch.setattr(local_ai_cli, "_search_path", lambda: str(tools))
+    command = local_ai_cli.interactive_command(local_ai_cli.executable("codex"))
+    assert subprocess.check_output([*command, "ready"]).strip() == b"ready"

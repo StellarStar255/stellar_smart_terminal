@@ -104,6 +104,23 @@ def executable(provider):
     return shutil.which(provider, path=_search_path())
 
 
+def interactive_command(binary):
+    """Use the CLI discovery path for the PTY child only, without shell evaluation."""
+    if os.name != 'posix':
+        return [binary]
+    path = _search_path()
+    # npm launchers use env to locate Node. Native executables need no Node.
+    if not shutil.which('node', path=path):
+        try:
+            with open(binary, 'rb') as stream:
+                header = stream.readline(256).split()
+        except OSError:
+            header = []
+        if header == [b'#!/usr/bin/env', b'node']:
+            raise FileNotFoundError('node')
+    return ['/usr/bin/env', 'PATH=' + path, binary]
+
+
 def _cli_failure(provider, diagnostic):
     # Diagnostics may echo prompts or credentials. Only surface the category.
     diagnostic = diagnostic.lower()
