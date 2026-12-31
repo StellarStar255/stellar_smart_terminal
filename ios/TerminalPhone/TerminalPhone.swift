@@ -889,9 +889,16 @@ struct Console: View {
         let signal = link.signal(for: pane)
         let activity = signal == .failed && pane.state != "failed" ? "触发告警" : pane.activity
         let pinned = state.pinned
-        let project = pane.project.isEmpty ? pane.window : pane.project
-        let context = [link.alias(pane).isEmpty ? "" : pane.listName, project == group ? "" : project]
-            .filter { !$0.isEmpty }.joined(separator: " · ")
+        let row = titles.row(pane, projectFirst: recent || grouping == "all" || pinned, group: group)
+        let expanded = typeSize.isAccessibilitySize
+        let status = HStack(spacing: 5) {
+            if pane.unread {
+                Text("新输出").foregroundStyle(Color.yellow)
+            }
+            if let activity {
+                Text(activity).foregroundStyle(signal.map { Color(uiColor: $0.color) } ?? Ink.muted)
+            }
+        }.font(.caption).fixedSize(horizontal: !expanded, vertical: true)
         return HStack(spacing: 4) {
             peekButton(pane) {
                 guard link.acceptsPane(pane, from: state.origin) else { return }
@@ -904,15 +911,25 @@ struct Console: View {
                         .foregroundStyle(selected ? Ink.live : pinned ? Ink.amber : Ink.muted)
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
-                            StatusDot(signal: signal).accessibilityHidden(true)
-                            Text(titles.listTitle(pane))
+                            Text(row.title)
                                 .font(.body.weight(.medium)).foregroundStyle(.primary)
-                                .lineLimit(typeSize.isAccessibilitySize ? nil : 2).truncationMode(.middle)
+                                .lineLimit(expanded ? nil : 1).truncationMode(.middle)
+                            if row.subtitle.isEmpty && !expanded {
+                                Spacer(minLength: 0)
+                                status
+                            }
                         }
-                        if !context.isEmpty {
-                            Text(context).font(.subheadline).foregroundStyle(.secondary)
-                                .lineLimit(1).truncationMode(.middle)
+                        if !row.subtitle.isEmpty {
+                            HStack(spacing: 6) {
+                                Text(row.subtitle).font(.subheadline).foregroundStyle(.secondary)
+                                    .lineLimit(expanded ? nil : 1).truncationMode(.middle)
+                                if !expanded {
+                                    Spacer(minLength: 0)
+                                    status
+                                }
+                            }
                         }
+                        if expanded { status }
                         if let excerpt = link.outputMatch(pane, query: paneQuery) {
                             Text((pane.id == link.target ? "当前画面 · " : "上次查看 · ") + excerpt)
                                 .font(.caption.monospaced()).lineLimit(2).foregroundStyle(Ink.muted)
@@ -920,23 +937,13 @@ struct Console: View {
                         if let status = pane.inputStatus {
                             Label(status, systemImage: "keyboard").font(.caption).foregroundStyle(Ink.amber)
                         }
-                        if pane.unread || activity != nil {
-                            HStack(spacing: 6) {
-                                if pane.unread {
-                                    Text("新输出").foregroundStyle(Color.yellow)
-                                }
-                                if let activity {
-                                    Text(activity).foregroundStyle(signal.map { Color(uiColor: $0.color) } ?? Ink.muted)
-                                }
-                            }.font(.caption)
-                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .multilineTextAlignment(.leading)
                 }.frame(minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain).disabled(busy)
                 .accessibilityAddTraits(selected ? .isSelected : [])
-            Button { paneOptions = (pane, state, titles.listTitle(pane)) } label: {
+            Button { paneOptions = (pane, state, pane.name) } label: {
                 Image(systemName: "ellipsis").font(.body.bold()).foregroundStyle(Ink.muted)
                     .frame(width: 44, height: 44).contentShape(Rectangle())
             }.buttonStyle(.borderless).accessibilityLabel("更多操作")

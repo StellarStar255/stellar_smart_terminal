@@ -305,6 +305,17 @@ extension Link {
         precondition(picker.paneGroups("Violin #3", by: "window").map(\.title) == ["Stage-Suite"])
         precondition(picker.paneGroups("", by: "project").map(\.title) == ["Suite", "Concert"])
         precondition(picker.paneGroups("", by: "all").first?.panes.count == 5)
+        let preset = voice("f", "Flute (with proxy 8123 & full access)", 1, "stage-a")
+        let other = voice("g", "Flute (with proxy)", 1, "stage-b")
+        picker.panes = [preset, other]
+        let rows = picker.paneTitles
+        precondition(rows.row(preset, projectFirst: true, group: "") == ("Suite", "Flute #1"))
+        precondition(rows.row(preset, projectFirst: false, group: "Suite") == ("Flute #1", "代理 8123 · 完全访问"))
+        precondition(picker.matchingPanes("Flute #2").map(\.id) == ["g"])
+        precondition(picker.matchingPanes("代理 8123").map(\.id) == ["f"])
+        precondition(picker.matchingPanes("full access").map(\.id) == ["f"])
+        let renamed = PaneTitles([preset], aliases: ["f": "Melody"])
+        precondition(renamed.row(preset, projectFirst: true, group: "") == ("Melody", "Suite"))
         let large = (0..<256).map { voice(String($0), $0 < 128 ? "Bass" : "Bass #" + String($0 - 127), 1, "stage") }
         let numbered = PaneTitles(large, aliases: [:])
         precondition(Set(large.map(numbered.listTitle)).count == large.count)

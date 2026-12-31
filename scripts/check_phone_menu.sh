@@ -198,6 +198,15 @@ extension Link {
                 updateBackground([["id": "timed-mix", "rights": rights, "name": "Studio Mix", "preview": "1", "memory": "64", "cpu": "2"]])
             }
         }
+        if ProcessInfo.processInfo.arguments.contains("-PickerLayout") {
+            let project = "forest_observatory"
+            let tab = "Atlas (with proxy 8123 & full access)-" + project
+            let track = Pane(session: "trees", unread: true, id: "trees",
+                             name: "Field · " + String(tab.prefix(48)) + " · 1",
+                             window: "Field", windowID: "field", project: project, projectID: "forest")
+            panes.append(track)
+            recentSessions = [track.session]
+        }
         if ProcessInfo.processInfo.arguments.contains("-LongPaneNames") {
             let window = "Orchestra (evening recording session)-Winter Suite"
             func track(_ id: String, _ tab: String, _ unread: Bool = false) -> Pane {

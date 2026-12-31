@@ -183,25 +183,43 @@ struct Pane: Identifiable {
     let id: String
     let name: String
     // Desktop composes window · tab · split. Keep the original for search and copy.
-    var listName: String {
+    var listName: String { listParts.name }
+
+    fileprivate var listParts: (name: String, short: String, detail: String?) {
         let prefix = window + " · "
-        guard !window.isEmpty, name.hasPrefix(prefix) else { return name }
+        guard !window.isEmpty, name.hasPrefix(prefix) else { return (name, name, nil) }
         let rest = String(name.dropFirst(prefix.count))
-        guard let separator = rest.range(of: " · ", options: .backwards) else { return name }
+        guard let separator = rest.range(of: " · ", options: .backwards) else { return (name, name, nil) }
         var tab = String(rest[..<separator.lowerBound])
         let split = String(rest[separator.upperBound...])
-        guard !tab.isEmpty, !split.isEmpty else { return name }
+        guard !tab.isEmpty, !split.isEmpty else { return (name, name, nil) }
         // Desktop limits the tab to 48 characters, sometimes cutting the folder name.
         let suffix = "-" + project
         if !project.isEmpty, tab.hasSuffix(suffix) {
             tab.removeLast(suffix.count)
-        } else if !project.isEmpty, tab.unicodeScalars.count == 48, window.hasPrefix(tab),
-                  let range = window.range(of: suffix, options: .backwards),
-                  window[..<range.lowerBound].count < tab.count {
-            tab = String(window[..<range.lowerBound])
+        } else if !project.isEmpty, tab.unicodeScalars.count == 48,
+                  let dash = tab.indices.first(where: { index in
+                      tab[index] == "-" && suffix.hasPrefix(String(tab[index...])) &&
+                          (window.hasPrefix(String(tab[..<index]) + suffix) || tab[..<index].hasSuffix(")"))
+                  }) {
+            tab = String(tab[..<dash])
         }
-        guard !tab.isEmpty else { return rest }
-        return split == "1" ? tab : tab + " · " + split
+        guard !tab.isEmpty else { return (rest, rest, nil) }
+        let ending = split == "1" ? "" : " · " + split
+        let original = tab + ending
+        // Only move recognized preset labels. Arbitrary parenthesized text is part of the title.
+        guard let start = tab.range(of: " (", options: .backwards), start.lowerBound != tab.startIndex,
+              tab.hasSuffix(")") else { return (original, original, nil) }
+        let options = tab[start.upperBound...].dropLast().lowercased().components(separatedBy: " & ")
+        var details: [String] = []
+        for option in options {
+            if option == "full access" { details.append("完全访问") }
+            else if option == "with proxy" { details.append("代理") }
+            else if option.hasPrefix("with proxy "), let port = UInt16(option.dropFirst(11)), port > 0 {
+                details.append("代理 \(port)")
+            } else { return (original, original, nil) }
+        }
+        return (original, String(tab[..<start.lowerBound]) + ending, details.joined(separator: " · "))
     }
 
     var window = ""
@@ -1112,6 +1130,8 @@ final class Link: ObservableObject {
         private var counts: [String: Int] = [:]
         private var positions: [String: Int] = [:]
         private var names: [String: Int] = [:]
+        fileprivate let picker: [String: String]
+        fileprivate let details: [String: String]
         private let compact: [String: String]
         private let aliases: [String: String]
 
@@ -1136,13 +1156,35 @@ final class Link: ObservableObject {
 
         init(_ panes: [Pane], aliases: [String: String]) {
             self.aliases = aliases
-            compact = Self.uniqueTitles(panes.map { ($0.id, aliases[$0.session] ?? $0.listName) })
+            var originals: [(String, String)] = []
+            var configurations: [String: String] = [:]
+            picker = Self.uniqueTitles(panes.map { pane in
+                let parts = pane.listParts
+                originals.append((pane.id, aliases[pane.session] ?? parts.name))
+                configurations[pane.id] = parts.detail
+                return (pane.id, aliases[pane.session] ?? parts.short)
+            })
+            details = configurations
+            compact = Self.uniqueTitles(originals)
             for pane in panes {
                 let title = aliases[pane.session] ?? pane.name
                 counts[title, default: 0] += 1
                 positions[pane.id] = counts[title]
                 names[pane.name, default: 0] += 1
             }
+        }
+
+        func row(_ pane: Pane, projectFirst: Bool, group: String) -> (title: String, subtitle: String) {
+            let name = picker[pane.id] ?? listTitle(pane)
+            let project = pane.project.isEmpty ? pane.window : pane.project
+            if projectFirst && !project.isEmpty && project != name && aliases[pane.session] == nil {
+                return (project, name)
+            }
+            let grouped = group == project || group.hasPrefix(project + " #")
+            let context = project != name && (projectFirst || !grouped) ? project : ""
+            let detail = aliases[pane.session] == nil ? details[pane.id] : (context.isEmpty ? pane.listParts.short : nil)
+            let subtitle = [context, detail ?? ""].filter { !$0.isEmpty && $0 != name }.joined(separator: " · ")
+            return (name, subtitle)
         }
 
         func listTitle(_ pane: Pane) -> String {
@@ -1317,6 +1359,8 @@ final class Link: ObservableObject {
                 pane.project.localizedStandardContains(text) || pane.window.localizedStandardContains(text) ||
                 groupTitle(pane).localizedStandardContains(text) ||
                 display?.listTitle(pane).localizedStandardContains(text) == true ||
+                display?.picker[pane.id]?.localizedStandardContains(text) == true ||
+                display?.details[pane.id]?.localizedStandardContains(text) == true ||
                 pane.listName.localizedStandardContains(text) || outputMatch(pane, query: text) != nil
         }
         let favorites = pinnedPanes.compactMap { session in matches.first { $0.session == session } }
