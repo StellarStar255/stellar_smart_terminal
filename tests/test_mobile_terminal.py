@@ -3734,8 +3734,7 @@ def test_window_folder_alias_and_scope(share, tmp_path):
     assert not dialog.window_rows(True)[0]["project"]
 
 
-@pytest.mark.parametrize("kind", ["shell", pytest.param("codex", marks=pytest.mark.skipif(
-    os.name != "posix", reason="Unix env shebang"))])
+@pytest.mark.parametrize("kind", ["shell", "codex"])
 def test_native_window_picker_starts_in_authorized_window(share, tmp_path, monkeypatch, kind):
     """Exercise the actual navigator, consent dialog, loopback protocol and PTY."""
     from pathlib import Path
@@ -3796,18 +3795,23 @@ def test_native_window_picker_starts_in_authorized_window(share, tmp_path, monke
             # Simulate a desktop launched without the CLI's installation directory on PATH.
             tools = tmp_path / "Music Tools"
             tools.mkdir()
-            binary = tools / "codex"
-            binary.write_text("#!/usr/bin/env node\n")
-            binary.chmod(0o755)
-            monkeypatch.setenv("PATH", "/usr/bin:/bin")
             monkeypatch.setattr("local_ai_cli._search_path", lambda: str(tools))
-            request = dict(launch=kind, target=dialog.selected, window=selected["id"], project=selected["project"])
-            phone.sendTextMessage(json.dumps(request))
-            wait_for(lambda: any("Node.js" in f.get("reason", "") for f in frames))
-            assert destination.tab_widget.count() == 1
-            node = tools / "node"
-            node.write_text('#!/bin/sh\nprintf ready > music-ready\nexec /bin/cat\n')
-            node.chmod(0o755)
+            if os.name == "nt":
+                # Exercise the npm-style batch launcher with a space in the path.
+                (tools / "codex.cmd").write_text("@echo off\necho ready>music-ready\npause >nul\n")
+            else:
+                binary = tools / "codex"
+                binary.write_text("#!/usr/bin/env node\n")
+                binary.chmod(0o755)
+                monkeypatch.setenv("PATH", "/usr/bin:/bin")
+                request = dict(launch=kind, target=dialog.selected, window=selected["id"], project=selected["project"])
+                phone.sendTextMessage(json.dumps(request))
+                wait_for(lambda: any("Node.js" in f.get("reason", "") for f in frames))
+                assert destination.tab_widget.count() == 1
+                node = tools / "node"
+                node.write_text('#!/bin/sh\nprintf ready > music-ready\nexec /bin/cat\n')
+                node.chmod(0o755)
+            initial_path = os.environ.get("PATH")
         phone.sendTextMessage(json.dumps(dict(launch=kind, target=dialog.selected,
                                               window=selected["id"], project=selected["project"])))
         wait_for(lambda: any(f.get("created") for f in frames))
@@ -3815,7 +3819,8 @@ def test_native_window_picker_starts_in_authorized_window(share, tmp_path, monke
         assert actual is destination and child.is_running()
         if kind == "codex":
             wait_for(lambda: (tmp_path / "Workshop" / "music-ready").exists())
-            assert os.environ["PATH"] == "/usr/bin:/bin"
+            assert os.environ.get("PATH") == initial_path
+            assert child.is_running()
         assert Path(child._working_dir).resolve() == (tmp_path / "Workshop").resolve()
         assert destination.tab_widget.currentWidget() is previous
         assert dialog.pane_info(dialog.selected)["windowID"] == selected["id"]
