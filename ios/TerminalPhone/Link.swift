@@ -243,7 +243,6 @@ struct PaneGroup: Identifiable {
     let id: String
     let title: String
     var panes: [Pane]
-    var singleWindows = false
 }
 
 // Heartbeat RTT and pinned handshake duration are different measurements.
@@ -1204,28 +1203,17 @@ final class Link: ObservableObject {
 
         func isMultiWindow(_ id: String) -> Bool { (windowCounts[id] ?? 0) > 1 }
 
-        // Preserve the desktop order and count all panes before search, filtering or pinning.
-        func windowSections(_ groups: [PaneGroup]) -> [PaneGroup] {
-            var sections: [PaneGroup] = []
-            for group in groups {
-                guard windowCounts[group.id] == 1, group.id == group.panes.first?.windowID else {
-                    sections.append(group)
-                    continue
-                }
-                if sections.last?.singleWindows == true {
-                    sections[sections.count - 1].panes.append(contentsOf: group.panes)
-                } else {
-                    sections.append(PaneGroup(id: group.id, title: "窗口", panes: group.panes, singleWindows: true))
-                }
-            }
-            return sections
+        func isWindow(_ group: PaneGroup) -> Bool {
+            windowCounts[group.id] != nil && group.panes.first?.windowID == group.id
         }
 
         func row(_ pane: Pane, projectFirst: Bool, group: String, window: SharedWindow? = nil,
                  single: Bool = false) -> (title: String, subtitle: String) {
             let name = picker[pane.id] ?? listTitle(pane)
             var project = pane.project.isEmpty ? (window?.name ?? pane.window) : pane.project
-            if projectFirst, let window, (projectWindows[pane.project]?.count ?? 0) > 1 {
+            if single && !group.isEmpty {
+                project = group
+            } else if projectFirst, let window, (projectWindows[pane.project]?.count ?? 0) > 1 {
                 project = "\(window.number). " + project
             }
             if projectFirst && !project.isEmpty && project != name && aliases[pane.session] == nil {
@@ -1457,16 +1445,26 @@ final class Link: ObservableObject {
         // Resolve window labels before filtering so a search or pin cannot rename a group.
         var keys: [(String, String)] = []
         var projects: [String: String] = [:]
+        var multiple = Set<String>()
         for pane in panes {
             let (id, title) = groupKey(pane)
             if let project = projects[id] {
+                multiple.insert(id)
                 if project != pane.project { projects[id] = "" }
             } else {
                 keys.append((id, title))
                 projects[id] = pane.project
             }
         }
+        let windows = mode == "window" ? Dictionary(uniqueKeysWithValues: sharedWindows.map { ($0.id, $0) }) : [:]
+        if !windows.isEmpty {
+            keys.sort { (windows[$0.0]?.number ?? Int.max) < (windows[$1.0]?.number ?? Int.max) }
+        }
         let labels = PaneTitles.uniqueTitles(keys.map { id, title in
+            if mode == "window", id != "all", !multiple.contains(id), let project = projects[id], !project.isEmpty {
+                return (id, project)
+            }
+            if let window = windows[id] { return (id, window.name) }
             guard mode == "window", let project = projects[id], !project.isEmpty,
                   title.hasSuffix("-" + project) || title.contains("-" + project + " - ") else {
                 return (id, title)
@@ -1475,9 +1473,8 @@ final class Link: ObservableObject {
         })
         var groups: [PaneGroup] = []
         var indices: [String: Int] = [:]
-        let names = mode == "window" ? Dictionary(uniqueKeysWithValues: sharedWindows.map { ($0.id, $0.title) }) : [:]
         let matches = matchingPanes(query, titles: titles) { pane in
-            [labels[groupKey(pane).0], names[pane.windowID]].compactMap { $0 }.joined(separator: " ")
+            [labels[groupKey(pane).0], windows[pane.windowID]?.title].compactMap { $0 }.joined(separator: " ")
         }
         for pane in matches where filter.includes(pane.state) {
             let id = pinned(pane) ? "favorites" : groupKey(pane).0
@@ -1487,7 +1484,9 @@ final class Link: ObservableObject {
                 groups.append(PaneGroup(id: id, title: labels[id] ?? "收藏", panes: [pane]))
             }
         }
-        return groups
+        guard !windows.isEmpty else { return groups }
+        let ordered = ["favorites"] + keys.map { $0.0 }
+        return ordered.compactMap { id in indices[id].map { groups[$0] } }
     }
 
     @Published var events: [PhoneEvent] = []

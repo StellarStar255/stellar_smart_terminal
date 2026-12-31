@@ -319,11 +319,19 @@ extension Link {
         picker.panes += [voice("h", "Flute (with proxy)", 1, "stage-b", "Garden"),
                          voice("i", "Flute", 1, "stage-c", "Orchard")]
         let layout = picker.paneTitles
-        let sections = layout.windowSections(picker.paneGroups("", by: "window"))
-        precondition(sections.count == 2 && !sections[0].singleWindows && sections[1].singleWindows)
-        precondition(sections[1].panes.map(\.id) == ["h", "i"])
+        picker.updateWindows([["id":"stage-c","name":"Orchard"], ["id":"stage-a","name":"Suite"],
+                              ["id":"stage-b","name":"Garden"]])
+        let sections = picker.paneGroups("", by: "window")
+        precondition(sections.allSatisfy(layout.isWindow))
+        precondition(sections.map(\.id) == ["stage-c", "stage-a", "stage-b"])
+        precondition(sections.map { layout.isMultiWindow($0.id) } == [false, true, false])
         precondition(layout.row(picker.panes[2], projectFirst: true, group: "", single: true) == ("Garden", "Flute · 代理"))
-        precondition(layout.windowSections(picker.paneGroups("8123", by: "window")).first?.singleWindows == false)
+        precondition(picker.paneGroups("8123", by: "window").first.map { layout.isMultiWindow($0.id) } == true)
+        picker.panes.append(voice("second", "Harp", 1, "stage-d"))
+        picker.updateWindows([["id":"stage-d","name":"Suite"], ["id":"stage-a","name":"Suite"]])
+        let duplicates = picker.paneGroups("", by: "window")
+        precondition(duplicates.prefix(2).map(\.title) == ["Suite #1", "Suite #2"])
+        precondition(picker.paneGroups("8123", by: "window").first?.title == "Suite #2")
         let generated = Pane(session: "j", id: "j", name: "Stage · Suite · Codex · 1",
                              window: "Stage", windowID: "stage", project: "Suite")
         let custom = Pane(session: "k", id: "k", name: "Stage · Suite · Notes · 1",

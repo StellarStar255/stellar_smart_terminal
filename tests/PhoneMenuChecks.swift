@@ -430,7 +430,7 @@ final class MenuTests: XCTestCase {
     func testWindowCard() {
         let app = launch(["-ProjectPicker", "-WindowLayout", "-WindowCard", "-phone.grouping", "window"])
         app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Concert")).firstMatch.tap()
-        let heading = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "3. Concert")).firstMatch
+        let heading = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Concert,")).firstMatch
         let shell = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Shell #2")).firstMatch
         XCTAssertTrue(shell.waitForExistence(timeout: 3))
         XCTAssertTrue(shell.label.contains("新输出"))
@@ -438,6 +438,11 @@ final class MenuTests: XCTestCase {
         XCTAssertTrue(app.buttons["Atlas"].firstMatch.exists)
         heading.tap()
         XCTAssertTrue(shell.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(heading.label.contains("新输出"))
+        XCTAssertGreaterThanOrEqual(heading.frame.height, 44)
+        let orchard = app.cells.containing(NSPredicate(format: "label BEGINSWITH %@", "Orchard")).firstMatch
+        let concert = app.cells.containing(NSPredicate(format: "label BEGINSWITH %@", "Concert,")).firstMatch
+        XCTAssertEqual(orchard.frame.maxY, concert.frame.minY, accuracy: 2)
         heading.tap()
         XCTAssertTrue(shell.waitForExistence(timeout: 3))
         app.buttons["在此窗口新建终端"].firstMatch.tap()
@@ -480,7 +485,7 @@ final class MenuTests: XCTestCase {
     }
 
     func testLongPaneNames() {
-        let app = launch(["-LongPaneNames", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"])
+        let app = launch(["-LongPaneNames", "-phone.grouping", "window", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"])
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Piano")).firstMatch.tap()
         let mix = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Orchestra")).firstMatch
         XCTAssertTrue(mix.waitForExistence(timeout: 3))

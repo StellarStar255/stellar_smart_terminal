@@ -966,6 +966,7 @@ struct Console: View {
         .listRowInsets(EdgeInsets(top: child ? 2 : 8, leading: child ? 30 : 16, bottom: child ? 2 : 8, trailing: 6))
     }
 
+    @ViewBuilder
     private func paneSection(_ group: PaneGroup, titles: Link.PaneTitles) -> some View {
         let searching = !paneQuery.isEmpty || filter != .all
         let window = grouping == "window" ? link.sharedWindows.first { $0.id == group.id } : nil
@@ -973,17 +974,22 @@ struct Console: View {
         let card = grouping == "window" && titles.isMultiWindow(group.id)
         let heading = HStack {
             Button { link.toggleGroup(group.id, mode: grouping) } label: {
-                HStack(spacing: 8) {
+                HStack(spacing: card ? 12 : 8) {
                     Image(systemName: folded ? "chevron.right" : "chevron.down")
-                        .font(.caption.bold()).frame(width: 14).foregroundStyle(.secondary)
-                    Text(window?.title ?? group.title)
+                        .font(.caption.bold()).frame(width: card ? 24 : 14).foregroundStyle(.secondary)
+                    Text(group.title)
                         .font(card ? .body.weight(.semibold) : .subheadline.weight(.semibold))
                         .lineLimit(card ? (typeSize.isAccessibilitySize ? nil : 2) : 1).truncationMode(.middle)
                     Spacer(minLength: 0)
+                    if card && folded && group.panes.contains(where: { $0.unread }) {
+                        Text("新输出").font(.caption).foregroundStyle(Color.yellow).fixedSize()
+                    }
                     Text(String(group.panes.count)).font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary).padding(.horizontal, 8).padding(.vertical, 3)
                         .background(.quaternary, in: Capsule())
-                }.textCase(nil).foregroundStyle(.primary).contentShape(Rectangle())
+                }
+                .frame(minHeight: card ? 44 : nil)
+                .textCase(nil).foregroundStyle(.primary).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(searching || !link.computers.contains { $0.pin == link.activePin })
@@ -997,19 +1003,44 @@ struct Console: View {
                 .accessibilityLabel("在此窗口新建终端")
             }
         }
-        return Section {
-            if card {
-                heading
-                    .frame(minHeight: 44)
-                    .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 6))
-            }
+        if card {
+            heading
+                .frame(minHeight: 44)
+                .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 6))
             if !folded {
                 ForEach(group.panes) { pane in
-                    paneRow(pane, titles: titles, group: window?.name ?? group.title, child: card)
+                    paneRow(pane, titles: titles, child: true)
                 }
             }
-        } header: {
-            if !card { heading }
+        } else {
+            Section {
+                if !folded {
+                    ForEach(group.panes) { pane in paneRow(pane, titles: titles, group: group.title) }
+                }
+            } header: { heading }
+        }
+    }
+
+    @ViewBuilder
+    private func paneSections(_ groups: [PaneGroup], titles: Link.PaneTitles) -> some View {
+        if grouping == "window" {
+            let windows = groups.filter(titles.isWindow)
+            ForEach(groups.filter { !titles.isWindow($0) }) { group in
+                paneSection(group, titles: titles)
+            }
+            if !windows.isEmpty {
+                Section("窗口") {
+                    ForEach(windows) { group in
+                        if titles.isMultiWindow(group.id) {
+                            paneSection(group, titles: titles)
+                        } else if let pane = group.panes.first {
+                            paneRow(pane, titles: titles, group: group.title, single: true)
+                        }
+                    }
+                }
+            }
+        } else {
+            ForEach(groups) { group in paneSection(group, titles: titles) }
         }
     }
 
@@ -1139,15 +1170,7 @@ struct Console: View {
             if groups.isEmpty && inactive.isEmpty {
                 Text(paneQuery.isEmpty && filter == .all ? (link.projectFilter == nil ? "暂无共享终端" : "该项目暂无共享终端") : "没有匹配的终端").foregroundStyle(Ink.muted)
             }
-            ForEach(grouping == "window" ? titles.windowSections(groups) : groups) { group in
-                if group.singleWindows {
-                    Section(group.title) {
-                        ForEach(group.panes) { pane in paneRow(pane, titles: titles, single: true) }
-                    }
-                } else {
-                    paneSection(group, titles: titles)
-                }
-            }
+            paneSections(groups, titles: titles)
             if !inactive.isEmpty {
                 Section {
                     ForEach(inactive) { window in windowRow(window) }
