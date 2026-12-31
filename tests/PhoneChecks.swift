@@ -324,6 +324,14 @@ extension Link {
         precondition(sections[1].panes.map(\.id) == ["h", "i"])
         precondition(layout.row(picker.panes[2], projectFirst: true, group: "", single: true) == ("Garden", "Flute · 代理"))
         precondition(layout.windowSections(picker.paneGroups("8123", by: "window")).first?.singleWindows == false)
+        let generated = Pane(session: "j", id: "j", name: "Stage · Suite · Codex · 1",
+                             window: "Stage", windowID: "stage", project: "Suite")
+        let custom = Pane(session: "k", id: "k", name: "Stage · Suite · Notes · 1",
+                          window: "Stage", windowID: "stage", project: "Suite")
+        let card = PaneTitles([generated, custom], aliases: [:])
+        precondition(card.windowRows == ["j": "Codex", "k": "Suite · Notes"])
+        precondition(PaneTitles([generated, custom], aliases: ["j": "Suite · Shell"]).windowRows["j"] == "Suite · Shell")
+        precondition(PaneTitles([generated], aliases: [:]).windowRows.isEmpty)
         let large = (0..<256).map { voice(String($0), $0 < 128 ? "Bass" : "Bass #" + String($0 - 127), 1, "stage") }
         let numbered = PaneTitles(large, aliases: [:])
         precondition(Set(large.map(numbered.listTitle)).count == large.count)

@@ -894,7 +894,7 @@ struct Console: View {
             .disabled(busy).accessibilityHint("轻点进入，长按预览，松开返回")
     }
 
-    private func paneRow(_ pane: Pane, titles: Link.PaneTitles, group: String = "", recent: Bool = false, single: Bool = false) -> some View {
+    private func paneRow(_ pane: Pane, titles: Link.PaneTitles, group: String = "", recent: Bool = false, single: Bool = false, child: Bool = false) -> some View {
         let selected = pane.id == link.target && !link.missingSession
         let state = paneMenuState(pane)
         let signal = link.signal(for: pane)
@@ -902,7 +902,9 @@ struct Console: View {
         let pinned = state.pinned
         let window = link.sharedWindows.first { $0.id == pane.windowID }
         let projectFirst = single || recent || grouping == "all" || pinned
-        let row = titles.row(pane, projectFirst: projectFirst, group: group, window: window, single: single)
+        let row: (title: String, subtitle: String) = child
+            ? (titles.windowRows[pane.id] ?? titles.listTitle(pane), "")
+            : titles.row(pane, projectFirst: projectFirst, group: group, window: window, single: single)
         let expanded = typeSize.isAccessibilitySize
         let status = HStack(spacing: 5) {
             if pane.unread {
@@ -925,7 +927,7 @@ struct Console: View {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
                             Text(row.title)
-                                .font(.body.weight(.medium)).foregroundStyle(.primary)
+                                .font(child ? .body : .body.weight(.medium)).foregroundStyle(.primary)
                                 .lineLimit(expanded ? nil : (projectFirst ? 2 : 1)).truncationMode(.middle)
                             if row.subtitle.isEmpty && !expanded {
                                 Spacer(minLength: 0)
@@ -961,41 +963,53 @@ struct Console: View {
                     .frame(width: 44, height: 44).contentShape(Rectangle())
             }.buttonStyle(.borderless).accessibilityLabel("更多操作")
         }
-        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 6))
+        .listRowInsets(EdgeInsets(top: child ? 2 : 8, leading: child ? 30 : 16, bottom: child ? 2 : 8, trailing: 6))
     }
 
     private func paneSection(_ group: PaneGroup, titles: Link.PaneTitles) -> some View {
         let searching = !paneQuery.isEmpty || filter != .all
         let window = grouping == "window" ? link.sharedWindows.first { $0.id == group.id } : nil
         let folded = !searching && link.foldedGroup(group.id, mode: grouping)
-        return Section {
-            if !folded { ForEach(group.panes) { paneRow($0, titles: titles, group: window?.name ?? group.title) } }
-        } header: {
-            HStack {
-                Button { link.toggleGroup(group.id, mode: grouping) } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: folded ? "chevron.right" : "chevron.down")
-                            .font(.caption.bold()).frame(width: 14).foregroundStyle(.secondary)
-                        Text(window?.title ?? group.title).font(.subheadline.weight(.semibold))
-                            .lineLimit(1).truncationMode(.middle)
-                        Spacer(minLength: 0)
-                        Text(String(group.panes.count)).font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary).padding(.horizontal, 8).padding(.vertical, 3)
-                            .background(.quaternary, in: Capsule())
-                    }.textCase(nil).foregroundStyle(.primary).contentShape(Rectangle())
+        let card = grouping == "window" && titles.isMultiWindow(group.id)
+        let heading = HStack {
+            Button { link.toggleGroup(group.id, mode: grouping) } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: folded ? "chevron.right" : "chevron.down")
+                        .font(.caption.bold()).frame(width: 14).foregroundStyle(.secondary)
+                    Text(window?.title ?? group.title)
+                        .font(card ? .body.weight(.semibold) : .subheadline.weight(.semibold))
+                        .lineLimit(card ? (typeSize.isAccessibilitySize ? nil : 2) : 1).truncationMode(.middle)
+                    Spacer(minLength: 0)
+                    Text(String(group.panes.count)).font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary).padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(.quaternary, in: Capsule())
+                }.textCase(nil).foregroundStyle(.primary).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(searching || !link.computers.contains { $0.pin == link.activePin })
+            if let window, !window.project.isEmpty, launchBlocker == nil {
+                Button {
+                    windowChoice = (window, link.menuContext)
+                } label: {
+                    Image(systemName: "plus.circle").frame(width: 44, height: 44)
                 }
-                .buttonStyle(.plain)
-                .disabled(searching || !link.computers.contains { $0.pin == link.activePin })
-                if let window, !window.project.isEmpty, launchBlocker == nil {
-                    Button {
-                        windowChoice = (window, link.menuContext)
-                    } label: {
-                        Image(systemName: "plus.circle").frame(width: 44, height: 44)
-                    }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("在此窗口新建终端")
+                .buttonStyle(.borderless)
+                .accessibilityLabel("在此窗口新建终端")
+            }
+        }
+        return Section {
+            if card {
+                heading
+                    .frame(minHeight: 44)
+                    .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 6))
+            }
+            if !folded {
+                ForEach(group.panes) { pane in
+                    paneRow(pane, titles: titles, group: window?.name ?? group.title, child: card)
                 }
             }
+        } header: {
+            if !card { heading }
         }
     }
 

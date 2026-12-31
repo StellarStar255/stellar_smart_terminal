@@ -1133,6 +1133,7 @@ final class Link: ObservableObject {
         private var names: [String: Int] = [:]
         private var windowCounts: [String: Int] = [:]
         private var projectWindows: [String: Set<String>] = [:]
+        let windowRows: [String: String]
         fileprivate let picker: [String: String]
         fileprivate let details: [String: String]
         private let compact: [String: String]
@@ -1162,20 +1163,34 @@ final class Link: ObservableObject {
             var originals: [(String, String)] = []
             var configurations: [String: String] = [:]
             var windows: [String: [(String, String)]] = [:]
+            var childNames: [String: String] = [:]
             for pane in panes {
                 let parts = pane.listParts
                 originals.append((pane.id, aliases[pane.session] ?? parts.name))
                 configurations[pane.id] = parts.detail
                 windows[pane.windowID, default: []].append((pane.id, aliases[pane.session] ?? parts.short))
                 if !pane.windowID.isEmpty {
+                    // Only shorten generated tab names, never a user alias or split label.
+                    if aliases[pane.session] == nil, !pane.project.isEmpty {
+                        for kind in ["Shell", "Codex"] where parts.short == pane.project + " · " + kind &&
+                            pane.name == pane.window + " · " + parts.short + " · 1" {
+                            childNames[pane.id] = kind
+                        }
+                    }
                     windowCounts[pane.windowID, default: 0] += 1
                     projectWindows[pane.project, default: []].insert(pane.windowID)
                 }
             }
+            var children: [String: String] = [:]
             var numbered: [String: String] = [:]
-            for entries in windows.values {
+            for (windowID, entries) in windows {
+                if !windowID.isEmpty && entries.count > 1 {
+                    let labels = entries.map { id, title in (id, childNames[id] ?? title) }
+                    children.merge(Self.uniqueTitles(labels)) { first, _ in first }
+                }
                 numbered.merge(Self.uniqueTitles(entries)) { first, _ in first }
             }
+            windowRows = children
             picker = numbered
             details = configurations
             compact = Self.uniqueTitles(originals)
@@ -1186,6 +1201,8 @@ final class Link: ObservableObject {
                 names[pane.name, default: 0] += 1
             }
         }
+
+        func isMultiWindow(_ id: String) -> Bool { (windowCounts[id] ?? 0) > 1 }
 
         // Preserve the desktop order and count all panes before search, filtering or pinning.
         func windowSections(_ groups: [PaneGroup]) -> [PaneGroup] {
@@ -1395,6 +1412,7 @@ final class Link: ObservableObject {
                 groupTitle(pane).localizedStandardContains(text) ||
                 display?.listTitle(pane).localizedStandardContains(text) == true ||
                 display?.picker[pane.id]?.localizedStandardContains(text) == true ||
+                display?.windowRows[pane.id]?.localizedStandardContains(text) == true ||
                 display?.details[pane.id]?.localizedStandardContains(text) == true ||
                 pane.listName.localizedStandardContains(text) || outputMatch(pane, query: text) != nil
         }

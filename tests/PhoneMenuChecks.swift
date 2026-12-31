@@ -427,6 +427,24 @@ final class MenuTests: XCTestCase {
         stable(item("分段阅读", in: app), samples: 4)
     }
 
+    func testWindowCard() {
+        let app = launch(["-ProjectPicker", "-WindowLayout", "-WindowCard", "-phone.grouping", "window"])
+        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Concert")).firstMatch.tap()
+        let heading = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "3. Concert")).firstMatch
+        let shell = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Shell #2")).firstMatch
+        XCTAssertTrue(shell.waitForExistence(timeout: 3))
+        XCTAssertTrue(shell.label.contains("新输出"))
+        XCTAssertTrue(app.buttons["Shell #1"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["Atlas"].firstMatch.exists)
+        heading.tap()
+        XCTAssertTrue(shell.waitForNonExistence(timeout: 3))
+        heading.tap()
+        XCTAssertTrue(shell.waitForExistence(timeout: 3))
+        app.buttons["在此窗口新建终端"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["启动 Codex"].firstMatch.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["3. Concert"].firstMatch.exists)
+    }
+
     func testWindowLayout() {
         let app = launch(["-ProjectPicker", "-WindowLayout", "-phone.grouping", "window"])
         app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Garden")).firstMatch.tap()

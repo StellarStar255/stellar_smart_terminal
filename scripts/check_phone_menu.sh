@@ -206,6 +206,14 @@ extension Link {
             }
             panes = [instrument("piano", "Garden"), instrument("bass", "Orchard"),
                      instrument("reed", "Concert"), instrument("horn", "Concert")]
+            if ProcessInfo.processInfo.arguments.contains("-WindowCard") {
+                func shell(_ id: String) -> Pane {
+                    Pane(session: id, unread: id == "drum", id: id, name: "Concert · Concert · Shell · 1",
+                         window: "Concert", windowID: "Concert", project: "Concert", projectID: "studio")
+                }
+                panes = [instrument("reed", "Concert"), shell("piano"), shell("drum"),
+                         instrument("bass", "Orchard"), instrument("wind", "Garden")]
+            }
             updateWindows(["Garden", "Orchard", "Concert"].map { ["id": $0, "name": $0, "project": "studio"] })
         }
         if ProcessInfo.processInfo.arguments.contains("-PickerLayout") {
