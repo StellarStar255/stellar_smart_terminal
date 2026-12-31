@@ -28,6 +28,9 @@ def peer(folder, *, stress=False, relay=False, soak=False):
     windows = "--windows" in sys.argv
     host = "::1" if folder.name == "south" else "127.0.0.1"
     mobile.addresses = lambda: [host]
+    from scripts.phone_test_vault import TestVault
+    vault = TestVault()
+    mobile.mobile_keys._backend = lambda: vault
     mobile.pairing_file = lambda: folder / "phone.json"
     mobile.safety_store = lambda: QSettings(str(folder / "settings.ini"), QSettings.Format.IniFormat)
     owner = QMainWindow()

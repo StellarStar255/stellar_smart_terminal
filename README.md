@@ -243,6 +243,10 @@ pip install PyQt6==6.7.1 PyQt6-Qt6==6.7.1 --no-cache-dir
 
 [Stellar Relay setup](docs/stellar-relay.md) for iPhone connections over Tailscale.
 
+**Remember this phone** encrypts the desktop pairing key using a secret held in macOS Keychain, Windows Credential Manager or Linux Secret Service. Existing pairings migrate the next time you enable sharing. Older desktop builds cannot read migrated pairings. Copying the pairing file alone cannot restore access. Unlock the credential store and retry. If the secret is lost, revoke and pair again. Temporary pairing works without a credential store.
+
+After revocation, open **Phone sharing controls → Pending relay cleanup** to review ports. Connect the original SSH account and retry now, or wait for the app’s one-minute retry. Confirmed removals appear in **Sharing history**. Check legacy listeners and unsaved cleanup requests manually using the relay guide.
+
 The following guides are written in Chinese.
 
 - [Claude Code click-to-focus notifications (macOS)](docs/claude-code-notifications.md) — Configure a Stop hook so clicking a notification focuses the corresponding Smart Terminal window.

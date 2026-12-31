@@ -29,6 +29,9 @@ _app = None
 
 @pytest.fixture
 def share(monkeypatch, tmp_path):
+    from scripts.phone_test_vault import TestVault
+    vault = TestVault()
+    monkeypatch.setattr(mobile.mobile_keys, "_backend", lambda: vault)
     monkeypatch.setattr(mobile, "pairing_file", lambda: tmp_path / "phone.json")
     monkeypatch.setattr(mobile, "safety_store", lambda: mobile.QSettings(
         str(tmp_path / "review.ini"), mobile.QSettings.Format.IniFormat))
@@ -3031,7 +3034,7 @@ def test_relay_management_keeps_pairing_and_isolates_ssh_hosts(share, monkeypatc
     calls = []
 
     def submit(func, current, command):
-        assert current is session and record["hash"] not in command and record["key"] not in command
+        assert current is session and record["hash"] not in command and record["sealedKey"] not in command and mobile.mobile_keys.unlock(record) not in command
         calls.append(command)
         f = Future()
         f.set_result(dict(installed=len(calls) < 3, enabled=False, state="active" if len(calls) == 1 else "inactive",
@@ -3131,8 +3134,10 @@ def test_relay_authorized_reuse_and_deferred_retirement(share, monkeypatch):
     mobile.save_device(old, dict(relayRoutes=[entry]))
     jobs = []
 
+    pem = mobile.mobile_keys.unlock(record)
+
     def dispatch(key, command, done):
-        assert key == "garden" and record["key"] not in command
+        assert key == "garden" and record["sealedKey"] not in command and pem not in command
         jobs.append(done)
 
     monkeypatch.setattr(maintenance, "dispatch", dispatch)
@@ -3146,9 +3151,18 @@ def test_relay_authorized_reuse_and_deferred_retirement(share, monkeypatch):
     dialog.forget()
     jobs.pop()(None)
     assert list(path.parent.glob("retire-*.json")) and not path.exists()
-    maintenance.drain(path.parent)
+    menu = mobile.phone_menu(dialog.parent())
+    submenu = menu.findChild(mobile.QMenu, "phoneRelayCleanup")
+    assert "garden" in submenu.actions()[0].text()
+    assert mobile.label("等待重试", "retry pending") in submenu.actions()[0].text()
+    submenu.actions()[-1].trigger()
+    submenu.actions()[-1].trigger()
+    assert len(jobs) == 1
     jobs.pop()(dict(installed=False))
     assert not list(path.parent.glob("retire-*.json")) and not writes
+    assert any("garden" in row and "TCP" in row for row in mobile._share_history)
+    mobile.fill_phone_menu(menu, dialog.parent())
+    assert not any(a.menu() and a.menu().objectName() == "phoneRelayCleanup" for a in menu.actions())
     client.abort()
 
 
@@ -3792,3 +3806,219 @@ def test_native_window_picker_starts_shell_in_authorized_window(share, tmp_path,
             window.close()
             window.deleteLater()
         QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def test_pairing_vault_migration_and_recovery(share, monkeypatch):
+    dialog, _ = share
+    client, replies = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: replies)
+    dialog.remember.setChecked(True)
+    dialog.approve()
+    wait_for(lambda: any("credential" in m for m in replies))
+    path, owner, term = dialog.device_file, dialog.parent(), dialog.terminal
+    record = json.loads(path.read_text())
+    assert "key" not in record and "PRIVATE KEY" not in path.read_text()
+    vault = mobile.mobile_keys._backend()
+    assert len(vault.items) == 1
+    legacy = dict(record, key=mobile.mobile_keys.unlock(record))
+    legacy.pop("sealedKey")
+    legacy.pop("keyRef")
+    dialog.reject()
+    client.abort()
+    vault.items.clear()
+    mobile.save_device(path, legacy)
+    original = path.read_bytes()
+    again = mobile.Pairing(owner, term)
+    with monkeypatch.context() as patch:
+        patch.setattr(vault, "set_password", lambda *args: (_ for _ in ()).throw(OSError()))
+        again.open_saved()
+        assert not again.server.isListening() and path.read_bytes() == original
+    again.open_saved()
+    assert again.server.isListening()
+    result = json.loads(path.read_text())
+    assert mobile.mobile_keys.unlock(result) == legacy["key"]
+    assert "key" not in result and result["cert"] == legacy["cert"]
+    assert result["hash"] == legacy["hash"] and result["settings"] == legacy["settings"]
+    again.reject()
+    saved = vault.items.copy()
+    vault.items.clear()
+    reopened = mobile.Pairing(owner, term)
+    reopened.open_saved()
+    assert not reopened.server.isListening() and json.loads(path.read_text()) == result
+    vault.items.update(saved)
+    reopened.open_saved()
+    assert reopened.server.isListening()
+    reopened.forget()
+    assert not vault.items and not path.exists()
+
+
+def test_vault_failure_allows_only_explicit_temporary_pairing(share, monkeypatch):
+    dialog, _ = share
+    client, replies = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: replies)
+    vault = mobile.mobile_keys._backend()
+    monkeypatch.setattr(vault, "set_password", lambda *args: None)
+    dialog.remember.setChecked(True)
+    dialog.approve()
+    assert not dialog.approved and not dialog.remember.isChecked() and not dialog.device_file.exists()
+    dialog.approve()
+    wait_for(lambda: any("screen" in m for m in replies))
+    assert not dialog.persistent and not any("credential" in m for m in replies)
+    client.abort()
+
+
+def test_pairing_vault_atomic_write_failure(share, tmp_path):
+    path = tmp_path / "phone-previous.json"
+    original = mobile.new_identity("127.0.0.1")
+    mobile.save_device(path, original)
+
+    def fail(*args):
+        raise OSError()
+
+    with pytest.raises(OSError):
+        mobile.mobile_keys.save(path, original, fail)
+    assert json.loads(path.read_text()) == original and not mobile.mobile_keys._backend().items
+
+
+def test_relay_retirement_partial_failure_and_live_pairing(share, monkeypatch):
+    import relay_maintenance as maintenance
+
+    dialog, _ = share
+    path = dialog.device_file
+    record = dict(dialog.identity, port=41235)
+    mobile.save_device(path, record)
+    routes = [dict(ssh=name, alias=name, desktop="100.75.4.10", phone="100.75.4.11", version=2)
+              for name in ("oak", "lime", "pine")]
+    routes[-1]["version"] = 1
+    original = mobile.save_device
+
+    def save(target, item):
+        if item["ssh"] == "oak":
+            raise OSError()
+        original(target, item)
+
+    monkeypatch.setattr(mobile, "save_device", save)
+    manual = maintenance.queue_retirement(path, routes, record)
+    assert manual == ["oak · TCP 41235", "pine · TCP 41235"]
+    pending, = path.parent.glob("retire-*.json")
+    assert "PRIVATE KEY" not in pending.read_text()
+    jobs = []
+    monkeypatch.setattr(maintenance, "dispatch", lambda key, cmd, done: jobs.append(done))
+    maintenance.drain(path.parent)
+    assert not jobs and pending.exists()
+    assert mobile.label("已保留", "protected") in next(maintenance.cleanup_rows(path.parent))
+    path.unlink()
+    maintenance.drain(path.parent)
+    jobs.pop()(dict(installed=True))
+    assert pending.exists()
+    maintenance.drain(path.parent)
+    jobs.pop()(dict(installed=False))
+    assert not pending.exists()
+
+
+def test_relay_late_install_restarts_cleanup(share, monkeypatch):
+    import relay_maintenance as maintenance
+
+    dialog, _ = share
+    path = dialog.device_file
+    jobs = []
+    monkeypatch.setattr(maintenance, "dispatch", lambda key, cmd, done: jobs.append(done))
+    monkeypatch.setattr(maintenance, "start_cleanup", maintenance.drain)
+    route = dict(ssh="elm", alias="elm", desktop="100.75.4.10", phone="100.75.4.11", version=2)
+    maintenance.retire_late_install(path, route, dict(dialog.identity, port=41235))
+    assert len(jobs) == 1
+    jobs.pop()(None)
+    assert "elm" in next(maintenance.cleanup_rows(path.parent))
+    maintenance.drain(path.parent)
+    jobs.pop()(dict(installed=False))
+    assert not list(maintenance.cleanup_rows(path.parent))
+
+
+def test_revoke_during_relay_install_persists_before_reply(share, monkeypatch):
+    import relay_maintenance as maintenance
+
+    dialog, _ = share
+    client, frames = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: frames)
+    dialog.remember.setChecked(True)
+    dialog.approve()
+    wait_for(lambda: any("credential" in frame for frame in frames))
+    path = dialog.device_file
+    record = json.loads(path.read_text())
+    route = dict(ssh="bay", alias="bay", desktop="100.75.4.10", phone="100.75.4.11", version=2)
+    finish = maintenance.track_install(path, record, route)
+    jobs = []
+    monkeypatch.setattr(maintenance, "dispatch", lambda key, cmd, done: jobs.append(done))
+    monkeypatch.setattr(maintenance, "start_cleanup", maintenance.drain)
+    monkeypatch.setattr(mobile.QMessageBox, "question", lambda *a, **kw: mobile.QMessageBox.StandardButton.Yes)
+    dialog.forget()
+    assert not path.exists() and not jobs
+    pending, = path.parent.glob("retire-*.json")
+    assert mobile.label("等待安装结束", "Waiting for installation") in next(maintenance.cleanup_rows(path.parent))
+    finish()
+    assert len(jobs) == 1
+    jobs.pop()(dict(installed=False))
+    assert not pending.exists()
+    client.abort()
+
+
+def test_relay_cleanup_rotates_ports_on_one_host(share, monkeypatch):
+    import relay_maintenance as maintenance
+
+    dialog, _ = share
+    path = dialog.device_file
+    route = dict(ssh="bay", alias="bay", desktop="100.75.4.10", phone="100.75.4.11", version=2)
+    for port in (41001, 41002):
+        maintenance.queue_retirement(path, [route], dict(dialog.identity, port=port))
+    jobs = []
+    monkeypatch.setattr(maintenance, "relay_command", lambda action, addr, port, *args: port)
+    monkeypatch.setattr(maintenance, "dispatch", lambda key, cmd, done: jobs.append((cmd, done)))
+    maintenance.drain(path.parent)
+    assert len(jobs) == 1
+    first, finish = jobs.pop()
+    finish(None)
+    maintenance.drain(path.parent)
+    second, finish = jobs.pop()
+    assert first != second
+    finish(dict(installed=False))
+    maintenance.drain(path.parent)
+    retry, finish = jobs.pop()
+    assert first == retry
+    finish(dict(installed=False))
+    assert not list(maintenance.cleanup_rows(path.parent))
+
+
+def test_vault_prompt_does_not_restore_revoked_pairing(share, monkeypatch):
+    dialog, _ = share
+    path, owner, term = dialog.device_file, dialog.parent(), dialog.terminal
+    legacy = dict(dialog.identity, hash="b" * 64, host="127.0.0.1", port=dialog.server.serverPort())
+    dialog.reject()
+    mobile.save_device(path, legacy)
+    vault = mobile.mobile_keys._backend()
+    save = vault.set_password
+
+    def revoke_while_saving(*args):
+        path.unlink()
+        save(*args)
+
+    monkeypatch.setattr(vault, "set_password", revoke_while_saving)
+    reopened = mobile.Pairing(owner, term, path)
+    reopened.open_saved()
+    assert not reopened.server.isListening() and not path.exists() and not vault.items
+    reopened.reject()
+
+
+def test_pairing_vault_items_are_independent(share, tmp_path):
+    records = []
+    for suffix in ("oak", "ash"):
+        path = tmp_path / f"phone-{suffix}.json"
+        mobile.mobile_keys.save(path, mobile.new_identity("127.0.0.1"), mobile.save_device)
+        records.append(json.loads(path.read_text()))
+    first, second = records
+    assert first["keyRef"] != second["keyRef"]
+    with pytest.raises(mobile.mobile_keys.StorageError):
+        mobile.mobile_keys.unlock(dict(first, sealedKey=second["sealedKey"]))
+    mobile.mobile_keys.forget(first)
+    assert mobile.mobile_keys.unlock(second)
+    mobile.mobile_keys.forget(second)
+    assert not mobile.mobile_keys._backend().items

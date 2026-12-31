@@ -25,6 +25,7 @@ from PyQt6.QtWidgets import (QAbstractItemView, QHeaderView, QTableWidget, QTabl
 
 from app_logging import get_logger
 from mobile_discovery import Advertisement, ping_route, tailscale_binary, transport_path
+import mobile_keys
 from mobile_lock import LockMonitor
 from mobile_output import screen_colors, scrollback_page
 from i18n import get_language, t
@@ -45,6 +46,10 @@ _connection_events = deque(maxlen=100)
 
 def connection_report():
     return "Stellar Terminal · UTC\n" + "\n".join(_connection_events)
+
+
+def cleanup_event(action, title):
+    _share_history.appendleft(f"{dt.datetime.now():%H:%M:%S}  ·  {title}  ·  {action}")
 
 
 def show_share_history(owner):
@@ -1920,20 +1925,43 @@ class Pairing(QDialog):
                                     defaultButton=QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
                 return
         expected = self.settings_hash
+        record = {}
         try:
             if expected and self.device_file.exists():
-                if json.loads(self.device_file.read_text())["hash"] != expected:
+                record = json.loads(self.device_file.read_text())
+                if record["hash"] != expected:
                     raise ValueError("Pairing changed")
-            if self.relay_routes and expected and self.device_file.exists():
-                try:
-                    self._maintenance.queue_retirement(self.device_file, self.relay_routes, json.loads(self.device_file.read_text()))
-                except (OSError, ValueError, KeyError):
-                    logger.warning("Could not queue listener cleanup")
+            routes = self.saved_routes(record)
+            saved_count = len(routes)
+            if self._maintenance and record:
+                for pending in self._maintenance.installing_routes(self.device_file, record):
+                    if not any(all(r.get(k) == pending[k] for k in ("ssh", "desktop", "phone", "version")) for r in routes):
+                        routes.append(pending)
+            manual = []
+            if routes:
+                manual = self._maintenance.queue_retirement(self.device_file, routes, record)
+            queued = len(routes) - len(manual)
+            raw_routes = record.get("relayRoutes")
+            if raw_routes and (not isinstance(raw_routes, list) or len(raw_routes) > saved_count):
+                manual.append(f"TCP {record.get('port', '—')}")
             self.device_file.unlink(missing_ok=True)
-            if self.relay_routes:
-                self._maintenance.start_cleanup(self.device_file.parent)
             self.end_reason = "revoked"
             self.stop()
+            notices = []
+            if manual:
+                notices.append(label("请手动检查中继", "Review relays manually") + " · " + ", ".join(manual))
+            if queued:
+                notices.append(label("中继清理已排队，可在手机共享管理中查看进度",
+                                     "Relay cleanup queued. Check Phone sharing controls for progress."))
+                self._maintenance.start_cleanup(self.device_file.parent)
+            try:
+                mobile_keys.forget(record)
+            except mobile_keys.StorageError:
+                notices.append(label("系统凭据未删除", "System credential could not be removed"))
+            for notice in notices:
+                self.record_share(notice)
+            if notices and hasattr(self.parent(), "statusBar"):
+                self.parent().statusBar().showMessage(" · ".join(notices), 15000)
             mark_review(self.device_file, False)
             self.record_share(label("撤销配对", "Pairing revoked"))
             update_phone_buttons()
@@ -2004,7 +2032,9 @@ class Pairing(QDialog):
             if startup and record.get("autostart") is not True:
                 self.reject()
                 return
-            configure_tls(self.server, host or record["host"], record)
+            legacy = "keyRef" not in record
+            identity = record if legacy else dict(record, key=mobile_keys.unlock(record))
+            configure_tls(self.server, host or record["host"], identity)
             listening = host and self.server.listen(QHostAddress(host), port)
             if not listening and not startup:
                 raise OSError("Port unavailable")
@@ -2013,10 +2043,27 @@ class Pairing(QDialog):
             salt = record.get("project_salt")
             if isinstance(salt, str) and len(salt) == 32:
                 self.project_group_key = bytes.fromhex(salt)
-            if host != record["host"] or not salt:
-                record.update(host=host, project_salt=self.project_group_key.hex())
-                save_device(self.device_file, record)
+            if legacy or host != record["host"] or not salt:
+                updated = dict(record, host=host, project_salt=self.project_group_key.hex())
+
+                def save_current(path, data):
+                    # A credential-store prompt can outlive changes in another window.
+                    if json.loads(path.read_text()) != record:
+                        raise ValueError("Pairing changed")
+                    save_device(path, data)
+
+                if legacy:
+                    mobile_keys.save(self.device_file, updated, save_current)
+                else:
+                    save_current(self.device_file, updated)
+            elif json.loads(self.device_file.read_text()) != record:
+                raise ValueError("Pairing changed")
             self.device_hash = digest
+        except mobile_keys.StorageError:
+            self.server.close()
+            self.status.setText(label("无法读取或保护配对密钥。请解锁系统凭据库后重试，或使用临时配对。",
+                                      "Cannot access the pairing key. Unlock the system credential store and retry, or pair temporarily."))
+            return
         except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
             self.server.close()
             self.status.setText(label("请检查原网络和端口，或撤销设备后重新配对。", "Check the original address and port or revoke and pair again."))
@@ -2963,11 +3010,24 @@ class Pairing(QDialog):
             try:
                 if self.device_file.exists():
                     raise FileExistsError()
-                save_device(self.device_file, dict(self.identity, hash=self.device_hash,
-                            host=self.host.currentText(), port=self.server.serverPort(),
-                            name=self.nickname.text().strip(), settings=self.settings(), duration=self.duration.currentData(),
-                            window_list=self.window_list.isChecked(), same_project=self.same_project.isChecked(), project_salt=self.project_group_key.hex(),
-                            scrollback=self.scrollback.isChecked(), follow=self.follow.isChecked(), follow_ssh=self.follow_ssh.isChecked()))
+                record = dict(self.identity, hash=self.device_hash, host=self.host.currentText(),
+                              port=self.server.serverPort(), name=self.nickname.text().strip(),
+                              settings=self.settings(), duration=self.duration.currentData(),
+                              window_list=self.window_list.isChecked(), same_project=self.same_project.isChecked(),
+                              project_salt=self.project_group_key.hex(), scrollback=self.scrollback.isChecked(),
+                              follow=self.follow.isChecked(), follow_ssh=self.follow_ssh.isChecked())
+
+                def save_new(path, protected):
+                    if path.exists() or time.monotonic() >= self.deadline:
+                        raise OSError("Pairing changed or expired")
+                    save_device(path, protected)
+
+                mobile_keys.save(self.device_file, record, save_new)
+            except mobile_keys.StorageError:
+                self.remember.setChecked(False)
+                self.status.setText(label("无法保护配对密钥。请解锁系统凭据库后勾选重试，或再次允许以临时配对。",
+                                          "Unlock the system credential store and select Remember again, or approve again to pair temporarily."))
+                return
             except OSError:
                 self.remember.setChecked(False)
                 self.status.setText(label("保存失败，可重新点击允许进行临时配对。", "Save failed. Approve again for temporary pairing."))
@@ -3851,6 +3911,22 @@ def fill_phone_menu(menu, owner):
                    lambda: show_overview(owner)).setObjectName("phoneOverview")
     menu.addAction(label("共享操作记录…", "Sharing history…"),
                    lambda: show_share_history(owner)).setObjectName("phoneHistory")
+    folder = pairing_file().parent
+    if any(folder.glob("retire-*.json")):
+        _, maintenance, _ = _relay_components()
+        if maintenance:
+            rows = list(maintenance.cleanup_rows(folder))
+            cleanup = menu.addMenu(label(f"中继待处理（{len(rows)}）", f"Pending relay cleanup ({len(rows)})"))
+            cleanup.setObjectName("phoneRelayCleanup")
+            for row in rows:
+                cleanup.addAction(row.replace("&", "&&")).setEnabled(False)
+            cleanup.addSeparator()
+            cleanup.addAction(label("自动重试间隔 1 分钟，需登录原 SSH 账户",
+                                    "Retries every minute. Connect the original SSH account.")).setEnabled(False)
+            cleanup.addAction(label("立即重试", "Retry now"), lambda: maintenance.start_cleanup(folder))
+        else:
+            menu.addAction(label("中继管理不可用，仍有待清理记录",
+                                 "Relay management unavailable. Cleanup pending.")).setEnabled(False)
     notice = menu.addAction(label("手机操作时在状态栏提示", "Show phone activity in status bar"))
     notice.setObjectName("phoneInputNotice")
     notice.setCheckable(True)

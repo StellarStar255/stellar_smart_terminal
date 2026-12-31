@@ -8,7 +8,7 @@ from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QGridLayout, QH
                              QDialog, QDialogButtonBox, QListWidget, QListWidgetItem, QLabel, QLineEdit, QMessageBox, QPushButton, QVBoxLayout, QWidget)
 
 from mobile_relay import MAX_RELAYS, RELAY_VERSION, execute, overlay, relay_command
-from relay_maintenance import fingerprint, host_key
+from relay_maintenance import fingerprint, host_key, track_install
 
 
 def byte_count(value):
@@ -290,14 +290,23 @@ class RelayPage(QWidget):
         self.busy = True
         self.setEnabled(False)
         self.result.setText(label("正在检查 Linux 服务…", "Checking Linux service…"))
-        timer = QTimer(self)
+        # A completed install still needs retirement if the pairing window was closed.
+        timer = QTimer(QApplication.instance())
         expected = dialog.settings_hash
+        installed = None
+        if action == "install":
+            installed = track_install(dialog.device_file, record, dict(ssh=host_key(host), alias=host.alias,
+                                      version=RELAY_VERSION, phone=phone, desktop=addr))
 
         def finish():
             if not future.done():
                 return
             timer.stop()
             timer.deleteLater()
+            if installed:
+                installed()
+            if sip.isdeleted(self) or sip.isdeleted(dialog):
+                return
             self.busy = False
             self.setEnabled(True)
             try:

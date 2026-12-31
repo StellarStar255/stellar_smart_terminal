@@ -14,6 +14,27 @@ from mobile_relay import execute, overlay, relay_command, sample_command, MAX_RE
 
 _workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="relay")
 _pending = set()
+_installing = {}
+
+
+def track_install(path, record, route):
+    """Include outstanding installs when revoking, even before the SSH reply."""
+    ticket = object()
+    identity = {"cert": record["cert"], "port": record["port"]}
+    _installing[ticket] = (path, identity, route)
+
+    def finish():
+        _installing.pop(ticket, None)
+        if not path.exists():
+            # The SSH reply can be lost even when installation succeeded.
+            retire_late_install(path, route, identity)
+
+    return finish
+
+
+def installing_routes(path, record):
+    return [route for source, identity, route in _installing.values()
+            if path == source and record.get("cert") == identity["cert"] and record.get("port") == identity["port"]]
 
 
 def host_key(host):
@@ -131,18 +152,18 @@ def maintain(dialog, paths):
     except (OSError, ValueError):
         return
     _pending.add(token)
-    device_path = dialog.device_file
+    installed = None
+    if action == "install":
+        installed = track_install(dialog.device_file, record,
+                                  dict(route, phone=phone, desktop=addr, version=RELAY_VERSION))
 
     def finish(result):
         _pending.discard(token)
+        if installed:
+            installed()
         if not result or not result.get("installed") or result.get("phone") != phone:
             return
         if sip.isdeleted(dialog) or dialog.settings_hash != record["hash"] or not dialog.persistent:
-            if action == "install" and not device_path.exists():
-                try:
-                    queue_retirement(device_path, [dict(route, phone=phone, desktop=addr)], record)
-                except OSError:
-                    pass
             return
         page = dialog.relay_page
         if result.get("version", 1) < RELAY_VERSION:
@@ -178,40 +199,103 @@ def maintain(dialog, paths):
     dispatch(key, cmd, sampled if action == "ensure" else finish)
 
 
+def describe(item):
+    alias = str(item.get("alias") or item.get("desktop") or "—").replace("\n", " ")[:48]
+    return f"{alias} · TCP {item.get('port', '—')}"
+
+
 def queue_retirement(path, routes, record):
     from mobile_terminal import save_device
+    manual = []
     for route in routes:
-        if not route.get("ssh") or route.get("version") != RELAY_VERSION:
-            continue
-        item = dict(ssh=route["ssh"], port=record["port"], desktop=route["desktop"],
-                    phone=route["phone"], pin=fingerprint(record), file=path.name)
-        digest = hashlib.sha256(json.dumps(item).encode()).hexdigest()
-        save_device(path.with_name("retire-" + digest + ".json"), item)
+        try:
+            if not route.get("ssh") or route.get("version") != RELAY_VERSION:
+                raise ValueError()
+            item = dict(ssh=route["ssh"], port=record["port"], desktop=route["desktop"],
+                        phone=route["phone"], pin=fingerprint(record), file=path.name)
+            digest = hashlib.sha256(json.dumps(item).encode()).hexdigest()
+            save_device(path.with_name("retire-" + digest + ".json"), dict(item, alias=route.get("alias")))
+        except (OSError, ValueError, TypeError, KeyError):
+            manual.append(describe(dict(route, port=record.get("port"))))
+    return manual
+
+
+def retire_late_install(path, route, record):
+    from mobile_terminal import cleanup_event, label
+    manual = queue_retirement(path, [route], record)
+    if manual:
+        cleanup_event(label("中继需手动检查", "Check relay manually"), manual[0])
+    else:
+        start_cleanup(path.parent)
+
+
+_cleanup_state = {}
+_last_attempt = {}
+
+
+def cleanup_rows(folder):
+    from mobile_terminal import label
+    states = {
+        "installing": label("等待安装结束", "Waiting for installation"),
+        "busy": label("正在清理", "Removing"),
+        "retry": label("未确认，等待重试", "Unconfirmed, retry pending"),
+        "protected": label("仍有配对，已保留", "Paired, protected"),
+        "invalid": label("记录异常，需检查", "Check cleanup record"),
+        "local": label("远端已清理，本地记录待删除", "Removed remotely, local record remains"),
+    }
+    for path in sorted(folder.glob("retire-*.json")):
+        try:
+            item = json.loads(path.read_text())
+            title = describe(item)
+        except (OSError, ValueError, AttributeError):
+            title = "—"
+            _cleanup_state[path] = "invalid"
+        yield title + " · " + states.get(_cleanup_state.get(path), label("待清理", "Pending"))
 
 
 def drain(folder):
-    for path in folder.glob("retire-*.json"):
+    from mobile_terminal import cleanup_event, label
+    # The Linux service uses one nonblocking management lock per account.
+    # Rotate attempts so one offline or superseded port cannot starve another.
+    for path in sorted(folder.glob("retire-*.json"), key=lambda p: _last_attempt.get(p, 0)):
         try:
             item = json.loads(path.read_text())
-            if (folder / item["file"]).exists():
-                current = json.loads((folder / item["file"]).read_text())
-                if fingerprint(current) == item["pin"]:
-                    continue
+            source = folder / item["file"]
+            if source.parent != folder or not source.name.startswith("phone") or not source.name.endswith(".json"):
+                raise ValueError()
+            if source.exists() and fingerprint(json.loads(source.read_text())) == item["pin"]:
+                _cleanup_state[path] = "protected"
+                continue
             key = item["ssh"]
-            if key in _pending:
+            if not isinstance(key, str) or not key or not isinstance(item["pin"], str) or len(item["pin"]) != 64:
+                raise ValueError()
+            token = (key, item["port"])
+            if any((route["ssh"], identity["port"]) == token for _, identity, route in _installing.values()):
+                _cleanup_state[path] = "installing"
+                continue
+            if any(host == key for host, _ in _pending):
                 continue
             command = relay_command("retire", item["desktop"], item["port"], item["phone"], item["pin"])
-        except (OSError, ValueError, TypeError, KeyError):
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            _cleanup_state[path] = "invalid"
             continue
-        _pending.add(key)
+        _pending.add(token)
+        _last_attempt[path] = time.monotonic()
+        _cleanup_state[path] = "busy"
 
-        def finished(result, path=path, key=key):
-            _pending.discard(key)
-            if result and result.get("installed") is False:
-                try:
-                    path.unlink(missing_ok=True)
-                except OSError:
-                    pass
+        def finished(result, path=path, token=token, title=describe(item)):
+            _pending.discard(token)
+            if not result or result.get("installed") is not False:
+                _cleanup_state[path] = "retry"
+                return
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                _cleanup_state[path] = "local"
+                return
+            _cleanup_state.pop(path, None)
+            _last_attempt.pop(path, None)
+            cleanup_event(label("已确认中继端口不存在", "Relay port confirmed absent"), title)
 
         dispatch(key, command, finished)
 
@@ -220,6 +304,14 @@ def start_cleanup(folder):
     app = QApplication.instance()
     if not hasattr(app, "_relay_cleanup"):
         timer = app._relay_cleanup = QTimer(app, interval=60000)
-        timer.timeout.connect(lambda: drain(folder))
-        timer.start()
+
+        def retry():
+            if any(folder.glob("retire-*.json")):
+                drain(folder)
+            else:
+                timer.stop()
+
+        timer.timeout.connect(retry)
+    if not app._relay_cleanup.isActive():
+        app._relay_cleanup.start()
     drain(folder)

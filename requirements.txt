@@ -12,3 +12,4 @@ requests>=2.28.0  # LLM 调用（Generate commit message）
 pyobjc-framework-Security; sys_platform == "darwin"
 pyobjc-framework-Quartz; sys_platform == "darwin"
 python-xlib>=0.33; sys_platform == "linux"
+keyring>=25.6,<26

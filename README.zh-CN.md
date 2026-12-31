@@ -262,6 +262,10 @@ pip install PyQt6==6.7.1 PyQt6-Qt6==6.7.1 --no-cache-dir
 
 [Stellar Relay 安装与选路](docs/stellar-relay.md#中文说明) · 通过 Tailscale 为 iPhone 连接添加 Linux 中继。
 
+**记住手机**时，电脑会加密配对私钥，密钥由 macOS 钥匙串、Windows 凭据管理器或 Linux Secret Service 保管。旧配对在下次开启共享时迁移。迁移后旧版桌面应用无法读取该配对，单独复制配对文件也无法恢复。请先解锁系统凭据库再重试。密钥已丢失时请撤销后重新扫码。临时配对无需凭据库。
+
+撤销后到「手机共享管理 → 中继待处理」核对端口。登录原 SSH 账户后可立即重试，应用运行时也会每分钟重试。已确认的结果记在「共享操作记录」中。旧版中继或无法保存清理任务时，请按中继指南手动核对。
+
 - [Claude Code 通知点击跳转 / Click-to-focus notifications (macOS)](docs/claude-code-notifications.md) — Stop hook 配置，点击通知直接跳回对应 Smart Terminal 窗口
 - [打包与发布 / Packaging & Release](docs/PACKAGING.md) — 从 `./build.sh` 打包到 GitHub Release 发版的完整流程
 - [macOS 权限与责任进程 / macOS permissions & responsible process](docs/macos-permissions.md) — 为何终端里的程序用麦克风/摄像头会闪退，Info.plist 用途声明与四类需手动授权的权限

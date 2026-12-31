@@ -22,6 +22,9 @@ def main(folder):
     app = QApplication([])
     assert not (folder / "phone.json").exists(), "Use an empty test directory"
     mobile.addresses = lambda: ["127.0.0.1"]
+    from scripts.phone_test_vault import TestVault
+    vault = TestVault()
+    mobile.mobile_keys._backend = lambda: vault
     mobile.pairing_file = lambda: folder / "phone.json"
     mobile.safety_store = lambda: QSettings(str(folder / "settings.ini"), QSettings.Format.IniFormat)
     owner = QMainWindow()
