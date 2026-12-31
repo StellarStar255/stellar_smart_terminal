@@ -759,3 +759,37 @@ def test_remote_disconnect_return_targets_current_session(app, stale):
         else:
             retry.assert_called_once_with(host)
     panel.deleteLater()
+
+
+@pytest.mark.parametrize('theme,language', [('暗夜紫', 'en'), ('浅色', 'zh'), ('深蓝', 'fr')])
+def test_update_plan_groups_and_safe_default(app, theme, language):
+    from PyQt6.QtWidgets import QWidget
+    from session_update import PlanItem
+    from update_dialog import UpdatePlanDialog
+
+    set_language(language)
+    parent = QWidget()
+    parent.current_theme = theme
+    items = [PlanItem('reconnect', 'Atlas', '#abcdef'),
+             PlanItem('background', 'Map', '#123abc · 30 min'),
+             PlanItem('stop', '<b>Oak</b> & ' + 'x' * 240)] * 20
+    dialog = UpdatePlanDialog(parent, items, True)
+    dialog.show()
+    app.processEvents()
+    view = dialog.findChild(QTextBrowser)
+    text = view.toPlainText()
+    assert text.index('<b>Oak</b> &') < text.index('Atlas') < text.index('Map')
+    assert text.count('#abcdef') == text.count('30 min') == 20
+    assert text.count('· 20') == 3
+    assert view.horizontalScrollBar().maximum() == 0
+    assert view.verticalScrollBar().maximum() > 0
+    cancel = dialog.findChild(QPushButton, 'cancel')
+    assert cancel.isDefault()
+    QTest.keyClick(dialog, Qt.Key.Key_Return)
+    assert not dialog.isVisible() and dialog.result() == 0
+    dialog.show()
+    QTest.keyClick(cancel, Qt.Key.Key_Tab)
+    primary = dialog.findChild(QPushButton, 'primary')
+    assert dialog.focusWidget() is primary
+    QTest.keyClick(primary, Qt.Key.Key_Return)
+    assert dialog.result() == 1

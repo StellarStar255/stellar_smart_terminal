@@ -1352,8 +1352,12 @@ def confirm(parent, text):
     return box.exec() == QMessageBox.StandardButton.Yes
 
 
+def session_name(info):
+    return info.get('tab_name') or info.get('title', '?')
+
+
 def label(info):
-    return (info.get('tab_name') or info.get('title', '?')) + '  #' + info['id'][:6]
+    return session_name(info) + '  #' + info['id'][:6]
 
 
 def locate(win, info):

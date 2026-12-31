@@ -207,7 +207,13 @@ def test_upgrade_checks_identity_and_protocol(home):
         plan = [(term, b, 'Apple')], list(h.sessions())
         with pytest.raises(ValueError):
             describe(plan, False, True)
-        assert 'Orchard' in str(describe(plan, True, True))
+        item, = describe(plan, True, True)
+        assert item.action == 'reconnect' and 'Orchard' in item.title
+        assert item.detail == '#' + b.sid[:6]
+        background, = describe(plan, True, False)
+        assert background.action == 'background'
+        assert background.detail.startswith(item.detail + ' · ')
+        assert describe(plan, True, True, quit_all=True)[0].action == 'stop'
         before = signature(plan)
         assert h.probe([b.sid]) == 0
         assert h.request(b.sid, 'status')['attached']
@@ -417,7 +423,7 @@ def test_update_cancellation_and_recheck(home, monkeypatch):
     monkeypatch.setattr(update, 'windows', lambda p: [])
     warnings = []
     monkeypatch.setattr(update.QMessageBox, 'warning', lambda *a: warnings.append(a))
-    monkeypatch.setattr(update, 'confirm', lambda *a: False)
+    monkeypatch.setattr(update, 'confirm_update', lambda *a: False)
     assert not update.preflight(None, True, True)
     assert not warnings
     assert not update.preflight(None, False, True)
@@ -425,7 +431,7 @@ def test_update_cancellation_and_recheck(home, monkeypatch):
     def change(*args):
         h.request(b.sid, 'renew', ttl=1800)
         return True
-    monkeypatch.setattr(update, 'confirm', change)
+    monkeypatch.setattr(update, 'confirm_update', change)
     assert not update.preflight(None, True, True)
     assert len(warnings) == 2
     assert h.request(b.sid, 'status')['ttl'] == 1800

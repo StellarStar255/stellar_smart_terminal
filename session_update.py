@@ -3,11 +3,12 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
 import session_host as host
-from session_ui import confirm, deadline, duration, label, managed_backend, state, tr
+from session_ui import confirm, deadline, duration, label, managed_backend, session_name, state, tr
 
 
 def windows(parent):
@@ -36,6 +37,19 @@ def signature(plan):
                        s.get('jobs') if not s.get('attached') else None) for s in sessions})
 
 
+class PlanItem(NamedTuple):
+    action: str
+    title: str
+    detail: str = ''
+
+
+def _kept_item(info, reconnect, timing=''):
+    detail = '#' + info['id'][:6]
+    if timing:
+        detail += ' · ' + timing
+    return PlanItem('reconnect' if reconnect else 'background', session_name(info), detail)
+
+
 def describe(plan, compatible, reopen, *, quit_all=False):
     tasks, sessions = plan
     unknown = tr('无法确认后台终端兼容性，请稍后更新。', 'Cannot verify session compatibility. Update later.',
@@ -55,7 +69,6 @@ def describe(plan, compatible, reopen, *, quit_all=False):
         raise ValueError(unknown)
     lines = []
     seen = set()
-    stops = tr('将结束', 'Will stop', 'Arrêt')
     for term, backend, title in tasks:
         if isinstance(backend, host.ManagedBackend) and not backend.ordinary:
             info = live.get(backend.sid, {})
@@ -63,16 +76,14 @@ def describe(plan, compatible, reopen, *, quit_all=False):
                 raise ValueError(unknown)
             seen.add(backend.sid)
             if not quit_all and backend.keep:
-                action = tr('重新接管', 'Reconnect', 'Reprise') if reopen else duration(info['ttl'])
-                lines.append(action + '   ' + label(info))
+                lines.append(_kept_item(info, reopen, '' if reopen else duration(info['ttl'])))
                 continue
-        lines.append(stops + '   ' + title)
+        lines.append(PlanItem('stop', title))
     for i in sessions:
         if i['attached'] and i['id'] not in seen:
             raise ValueError(unknown)
         if not i['attached']:
-            keep = tr('保留在后台', 'Keep detached', 'Conserver en arrière-plan')
-            lines.append((stops if quit_all else keep + ' · ' + deadline(i)) + '   ' + label(i))
+            lines.append(PlanItem('stop', label(i)) if quit_all else _kept_item(i, False, deadline(i)))
     return lines
 
 
@@ -95,21 +106,28 @@ def verify_decoder(plan, app_path):
         raise ValueError('Terminal compatibility check failed')
 
 
+def confirm_update(parent, items, compatible_sessions):
+    from update_dialog import UpdatePlanDialog
+    dialog = UpdatePlanDialog(parent, items, compatible_sessions)
+    try:
+        return bool(dialog.exec())
+    finally:
+        dialog.deleteLater()
+
+
 def preflight(parent, compatible, reopen, *, quit_all=False, app_path=None):
     try:
         plan = inventory(parent)
         lines = describe(plan, compatible, reopen, quit_all=quit_all)
         verify_decoder(plan, app_path)
-        if plan[1] and not quit_all:
-            lines.insert(0, tr('保活协议兼容。以下为预计恢复安排，任务仍可能自行退出。',
-                               'Session protocol compatible. Planned recovery assumes tasks remain running.',
-                               'Protocole compatible. Reprise prévue si les tâches restent actives.'))
         before = signature(plan)
-        if lines:
-            action = (tr('结束所有终端并退出？', 'End all terminals and quit?', 'Tout arrêter et quitter ?')
-                      if quit_all else tr('确认以下安排并更新？', 'Apply this plan and update?', 'Confirmer la mise à jour ?'))
-            if not confirm(parent, action + '\n\n' + '\n'.join(lines)):
+        if lines and quit_all:
+            action = tr('结束所有终端并退出？', 'End all terminals and quit?', 'Tout arrêter et quitter ?')
+            stops = tr('将结束', 'Will stop', 'Arrêt')
+            if not confirm(parent, action + '\n\n' + '\n'.join(stops + '   ' + item.title for item in lines)):
                 return False
+        elif lines and not confirm_update(parent, lines, bool(plan[1])):
+            return False
         for window in windows(parent):
             editor = getattr(window, 'editor_area', None)
             if editor is not None and not editor.prompt_save_all():

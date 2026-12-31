@@ -1,6 +1,8 @@
 """Shared presentation and keyboard navigation for the software update flow."""
+from html import escape
+
 from PyQt6.QtCore import QSize, Qt
-from PyQt6.QtGui import QColor, QTextCursor, QTextDocument
+from PyQt6.QtGui import QColor, QTextCursor, QTextDocument, QTextOption
 from PyQt6.QtWidgets import (
     QApplication, QBoxLayout, QDialog, QHBoxLayout, QLabel, QPushButton, QCheckBox, QProgressBar,
     QTextBrowser, QVBoxLayout,
@@ -22,6 +24,7 @@ class _UpdateWindow(QDialog):
         self.setWindowTitle("Stellar Smart Terminal")
         self.setWindowFlag(Qt.WindowType.WindowContextHelpButtonHint, False)
         theme = THEMES.get(getattr(parent, 'current_theme', None), THEMES['深蓝'])
+        self.theme = theme
         self.setStyleSheet(_style(theme))
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 22, 24, 20)
@@ -68,6 +71,72 @@ class _UpdateWindow(QDialog):
         button.setCursor(Qt.CursorShape.PointingHandCursor)
         return button
 
+
+
+class UpdatePlanDialog(_UpdateWindow):
+    def __init__(self, parent, items, compatible_sessions):
+        from session_ui import tr
+
+        heading = tr('更新时的终端安排', 'Terminals during update', 'Terminaux pendant la mise à jour')
+        note = tr('会话协议兼容。只有仍在运行的任务才能恢复。',
+                  'Session protocol compatible. Only tasks still running can resume.',
+                  'Protocole compatible. Seules les tâches encore actives pourront reprendre.')
+        super().__init__(parent, heading, note if compatible_sessions else '')
+        layout = self.layout()
+        layout.addSpacing(16)
+        theme = self.theme
+        light = is_light(theme)
+        groups = [
+            ('stop', tr('将结束', 'Will stop', 'Arrêt'), '#ad3528' if light else '#ff9989'),
+            ('reconnect', tr('更新后重连', 'Reconnect after update', 'Reconnexion après la mise à jour'),
+             '#16704b' if light else '#75dcb0'),
+            ('background', tr('保留在后台', 'Keep in background', 'Conserver en arrière-plan'),
+             theme['accent_pressed'] if light else theme['accent_hover']),
+        ]
+        view = QTextBrowser()
+        view.setAccessibleName(heading)
+        view.setOpenLinks(False)
+        view.setTabChangesFocus(True)
+        view.setWordWrapMode(QTextOption.WrapMode.WrapAnywhere)
+        sections = []
+        for key, title, color in groups:
+            rows = [item for item in items if item.action == key]
+            if not rows:
+                continue
+            sections.append('<table width="100%" cellspacing="0" cellpadding="3">')
+            padding = 14 if len(sections) > 1 else 2
+            sections.append(f'<tr><td colspan="2" style="padding-top:{padding}px; color:{color}">'
+                            f'<b>{title} · {len(rows)}</b></td></tr>')
+            for item in rows:
+                sections.append(f'<tr><td style="white-space:pre-wrap">{escape(item.title)}</td>'
+                                f'<td align="right" style="color:{theme["text_dim"]}">'
+                                f'{escape(item.detail)}</td></tr>')
+            sections.append('</table>')
+        view.setHtml(''.join(sections))
+        layout.addWidget(view, 1)
+        layout.addSpacing(18)
+        footer = QHBoxLayout()
+        footer.setSpacing(10)
+        footer.addStretch()
+        cancel = self._button('update.cancel', 'cancel')
+        cancel.clicked.connect(self.reject)
+        cancel.setDefault(True)
+        cancel.setFocus()
+        footer.addWidget(cancel)
+        install = QPushButton(tr('确认更新', 'Update now', 'Mettre à jour'))
+        install.setObjectName('primary')
+        install.setCursor(Qt.CursorShape.PointingHandCursor)
+        install.clicked.connect(self.accept)
+        footer.addWidget(install)
+        layout.addLayout(footer)
+        self._tab_order = [cancel, install, view]
+        self.ensurePolished()
+        area = self.screen().availableGeometry()
+        width = min(620, area.width() - 48)
+        view.document().setTextWidth(width - 74)
+        height = int(view.document().size().height()) + 24
+        self.resize(width, min(height + layout.totalHeightForWidth(width) - view.sizeHint().height(),
+                               640, area.height() - 64))
 
 
 class UpdateDialog(_UpdateWindow):
