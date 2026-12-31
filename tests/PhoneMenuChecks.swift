@@ -471,7 +471,8 @@ final class MenuTests: XCTestCase {
     func testPickerLayout() {
         let app = launch(["-PickerLayout"])
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Piano")).firstMatch.tap()
-        let recent = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS %@", "forest_observatory", "Atlas")).firstMatch
+        let rows = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS %@", "forest_observatory", "Atlas"))
+        let recent = rows.firstMatch
         XCTAssertTrue(recent.waitForExistence(timeout: 3))
         XCTAssertTrue(recent.label.contains("新输出"))
         app.buttons["项目"].firstMatch.tap()
@@ -479,7 +480,9 @@ final class MenuTests: XCTestCase {
         XCTAssertTrue(grouped.waitForExistence(timeout: 3))
         XCTAssertFalse(grouped.label.contains("forest_"))
         app.buttons["全部"].firstMatch.tap()
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS %@", "forest_observatory", "Atlas")).count >= 2)
+        // Wait for the list below Recents to finish switching groups.
+        XCTAssertTrue(rows.element(boundBy: 1).waitForExistence(timeout: 3))
+        XCTAssertEqual(rows.count, 2)
         app.buttons["更多操作"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "with proxy 8123")).firstMatch.waitForExistence(timeout: 3))
     }

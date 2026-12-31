@@ -73,6 +73,14 @@ class _UpdateWindow(QDialog):
 
 
 
+class _PlanView(QTextBrowser):
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # Finish Qt's lazy table layout at the new viewport width so the
+        # scrollbars don't retain the size of the previous, wider document.
+        self.document().size()
+
+
 class UpdatePlanDialog(_UpdateWindow):
     def __init__(self, parent, items, compatible_sessions):
         from session_ui import tr
@@ -93,7 +101,7 @@ class UpdatePlanDialog(_UpdateWindow):
             ('background', tr('保留在后台', 'Keep in background', 'Conserver en arrière-plan'),
              theme['accent_pressed'] if light else theme['accent_hover']),
         ]
-        view = QTextBrowser()
+        view = _PlanView()
         view.setAccessibleName(heading)
         view.setOpenLinks(False)
         view.setTabChangesFocus(True)

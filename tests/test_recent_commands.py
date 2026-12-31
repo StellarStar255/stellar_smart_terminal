@@ -22,6 +22,12 @@ class RecentLocalCommandTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
+        # Background PTY work must not take a Windows cwd lock inside a
+        # short-lived history fixture when it overrides STELLAR_DATA_DIR.
+        from session_host import directory
+        sessions = patch.dict(os.environ, STELLAR_SESSION_HOME=str(directory()))
+        sessions.start()
+        cls.addClassCleanup(sessions.stop)
 
     def test_palette_category_and_usage(self):
         from command_palette import Command, CommandPalette

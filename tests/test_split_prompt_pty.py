@@ -176,9 +176,18 @@ def test_split_prompt_partial_redraw_after_resize():
         term.flush_resize()
         term._on_output(b"shell\x1b[?1049h")
         for width in (640, 860, 560, 810):
+            previous = term.term_cols
             term.resize(width, 410)
-            _APP.processEvents()
-            term.flush_resize()
+            # X11 may still deliver a configure event for the previous size.
+            # A repeated grid size keeps the previous frame's scroll margins.
+            deadline = time.monotonic() + 3
+            while True:
+                _APP.processEvents()
+                term.flush_resize()
+                if term.width() == width and term.term_cols != previous:
+                    break
+                assert time.monotonic() < deadline, (width, term.width(), previous, term.term_cols)
+                time.sleep(.01)
             cols = term.term_cols
             assert cols >= 16 and term.term_rows >= 5
             frame = ("\x1b[H\x1b[2J标题\r\n旧书\r\n目录\r\n新书\r\n状态"

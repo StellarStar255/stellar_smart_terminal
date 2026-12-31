@@ -782,6 +782,11 @@ def test_update_plan_groups_and_safe_default(app, theme, language):
     assert text.count('#abcdef') == text.count('30 min') == 20
     assert text.count('· 20') == 3
     assert view.horizontalScrollBar().maximum() == 0
+    for width in (440, 360, 620):
+        dialog.resize(width, dialog.height())
+        app.processEvents()
+        assert view.document().size().width() <= view.viewport().width()
+        assert view.horizontalScrollBar().maximum() == 0
     assert view.verticalScrollBar().maximum() > 0
     cancel = dialog.findChild(QPushButton, 'cancel')
     assert cancel.isDefault()
