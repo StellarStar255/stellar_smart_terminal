@@ -306,7 +306,7 @@ extension Link {
         precondition(picker.paneGroups("", by: "project").map(\.title) == ["Suite", "Concert"])
         precondition(picker.paneGroups("", by: "all").first?.panes.count == 5)
         let preset = voice("f", "Flute (with proxy 8123 & full access)", 1, "stage-a")
-        let other = voice("g", "Flute (with proxy)", 1, "stage-b")
+        let other = voice("g", "Flute (with proxy)", 1, "stage-a")
         picker.panes = [preset, other]
         let rows = picker.paneTitles
         precondition(rows.row(preset, projectFirst: true, group: "") == ("Suite", "Flute #1"))
@@ -316,6 +316,14 @@ extension Link {
         precondition(picker.matchingPanes("full access").map(\.id) == ["f"])
         let renamed = PaneTitles([preset], aliases: ["f": "Melody"])
         precondition(renamed.row(preset, projectFirst: true, group: "") == ("Melody", "Suite"))
+        picker.panes += [voice("h", "Flute (with proxy)", 1, "stage-b", "Garden"),
+                         voice("i", "Flute", 1, "stage-c", "Orchard")]
+        let layout = picker.paneTitles
+        let sections = layout.windowSections(picker.paneGroups("", by: "window"))
+        precondition(sections.count == 2 && !sections[0].singleWindows && sections[1].singleWindows)
+        precondition(sections[1].panes.map(\.id) == ["h", "i"])
+        precondition(layout.row(picker.panes[2], projectFirst: true, group: "", single: true) == ("Garden", "Flute · 代理"))
+        precondition(layout.windowSections(picker.paneGroups("8123", by: "window")).first?.singleWindows == false)
         let large = (0..<256).map { voice(String($0), $0 < 128 ? "Bass" : "Bass #" + String($0 - 127), 1, "stage") }
         let numbered = PaneTitles(large, aliases: [:])
         precondition(Set(large.map(numbered.listTitle)).count == large.count)

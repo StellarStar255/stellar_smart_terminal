@@ -198,6 +198,16 @@ extension Link {
                 updateBackground([["id": "timed-mix", "rights": rights, "name": "Studio Mix", "preview": "1", "memory": "64", "cpu": "2"]])
             }
         }
+        if ProcessInfo.processInfo.arguments.contains("-WindowLayout") {
+            func instrument(_ id: String, _ room: String) -> Pane {
+                Pane(session: id, unread: id == "bass", id: id,
+                     name: room + " · Atlas (with proxy 8123 & full access) · 1",
+                     window: room, windowID: room, project: room, projectID: "studio")
+            }
+            panes = [instrument("piano", "Garden"), instrument("bass", "Orchard"),
+                     instrument("reed", "Concert"), instrument("horn", "Concert")]
+            updateWindows(["Garden", "Orchard", "Concert"].map { ["id": $0, "name": $0, "project": "studio"] })
+        }
         if ProcessInfo.processInfo.arguments.contains("-PickerLayout") {
             let project = "forest_observatory"
             let tab = "Atlas (with proxy 8123 & full access)-" + project

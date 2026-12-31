@@ -243,6 +243,7 @@ struct PaneGroup: Identifiable {
     let id: String
     let title: String
     var panes: [Pane]
+    var singleWindows = false
 }
 
 // Heartbeat RTT and pinned handshake duration are different measurements.
@@ -1130,6 +1131,8 @@ final class Link: ObservableObject {
         private var counts: [String: Int] = [:]
         private var positions: [String: Int] = [:]
         private var names: [String: Int] = [:]
+        private var windowCounts: [String: Int] = [:]
+        private var projectWindows: [String: Set<String>] = [:]
         fileprivate let picker: [String: String]
         fileprivate let details: [String: String]
         private let compact: [String: String]
@@ -1158,12 +1161,22 @@ final class Link: ObservableObject {
             self.aliases = aliases
             var originals: [(String, String)] = []
             var configurations: [String: String] = [:]
-            picker = Self.uniqueTitles(panes.map { pane in
+            var windows: [String: [(String, String)]] = [:]
+            for pane in panes {
                 let parts = pane.listParts
                 originals.append((pane.id, aliases[pane.session] ?? parts.name))
                 configurations[pane.id] = parts.detail
-                return (pane.id, aliases[pane.session] ?? parts.short)
-            })
+                windows[pane.windowID, default: []].append((pane.id, aliases[pane.session] ?? parts.short))
+                if !pane.windowID.isEmpty {
+                    windowCounts[pane.windowID, default: 0] += 1
+                    projectWindows[pane.project, default: []].insert(pane.windowID)
+                }
+            }
+            var numbered: [String: String] = [:]
+            for entries in windows.values {
+                numbered.merge(Self.uniqueTitles(entries)) { first, _ in first }
+            }
+            picker = numbered
             details = configurations
             compact = Self.uniqueTitles(originals)
             for pane in panes {
@@ -1174,11 +1187,33 @@ final class Link: ObservableObject {
             }
         }
 
-        func row(_ pane: Pane, projectFirst: Bool, group: String) -> (title: String, subtitle: String) {
+        // Preserve the desktop order and count all panes before search, filtering or pinning.
+        func windowSections(_ groups: [PaneGroup]) -> [PaneGroup] {
+            var sections: [PaneGroup] = []
+            for group in groups {
+                guard windowCounts[group.id] == 1, group.id == group.panes.first?.windowID else {
+                    sections.append(group)
+                    continue
+                }
+                if sections.last?.singleWindows == true {
+                    sections[sections.count - 1].panes.append(contentsOf: group.panes)
+                } else {
+                    sections.append(PaneGroup(id: group.id, title: "窗口", panes: group.panes, singleWindows: true))
+                }
+            }
+            return sections
+        }
+
+        func row(_ pane: Pane, projectFirst: Bool, group: String, window: SharedWindow? = nil,
+                 single: Bool = false) -> (title: String, subtitle: String) {
             let name = picker[pane.id] ?? listTitle(pane)
-            let project = pane.project.isEmpty ? pane.window : pane.project
+            var project = pane.project.isEmpty ? (window?.name ?? pane.window) : pane.project
+            if projectFirst, let window, (projectWindows[pane.project]?.count ?? 0) > 1 {
+                project = "\(window.number). " + project
+            }
             if projectFirst && !project.isEmpty && project != name && aliases[pane.session] == nil {
-                return (project, name)
+                let proxy = details[pane.id]?.components(separatedBy: " · ").first { $0.hasPrefix("代理") }
+                return (project, single ? [name, proxy].compactMap { $0 }.joined(separator: " · ") : name)
             }
             let grouped = group == project || group.hasPrefix(project + " #")
             let context = project != name && (projectFirst || !grouped) ? project : ""

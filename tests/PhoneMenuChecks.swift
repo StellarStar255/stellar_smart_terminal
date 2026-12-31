@@ -427,6 +427,24 @@ final class MenuTests: XCTestCase {
         stable(item("分段阅读", in: app), samples: 4)
     }
 
+    func testWindowLayout() {
+        let app = launch(["-ProjectPicker", "-WindowLayout", "-phone.grouping", "window"])
+        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Garden")).firstMatch.tap()
+        let orchard = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS %@", "Orchard", "Atlas")).firstMatch
+        XCTAssertTrue(orchard.waitForExistence(timeout: 3))
+        XCTAssertTrue(orchard.label.contains("新输出"))
+        XCTAssertFalse(orchard.label.contains("#"))
+        XCTAssertTrue(orchard.label.contains("代理 8123"))
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Atlas #2")).firstMatch.exists)
+        XCTAssertEqual(app.buttons.matching(identifier: "在此窗口新建终端").count, 1)
+        app.buttons["更多操作"].firstMatch.tap()
+        let add = app.buttons["在此窗口新建终端"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 3))
+        add.tap()
+        XCTAssertTrue(app.buttons["启动 Codex"].firstMatch.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["1. Garden"].firstMatch.exists)
+    }
+
     func testPickerLayout() {
         let app = launch(["-PickerLayout"])
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Piano")).firstMatch.tap()

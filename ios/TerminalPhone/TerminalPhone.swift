@@ -113,6 +113,7 @@ private struct PaneMenuState: Equatable {
     let folder: String?
     let shortcut: Link.ProjectLink?
     let saved, pinned, current, busy, locate, copyPath: Bool
+    let launchWindow: SharedWindow?
 }
 
 private struct InputMenuState: Equatable {
@@ -832,12 +833,22 @@ struct Console: View {
             project: pane.project, folder: pane.launchFolder, shortcut: shortcut,
             saved: shortcut.map { item in link.projectLinks.contains { $0.id == item.id } } ?? false,
             pinned: link.pinned(pane), current: pane.id == link.target, busy: busy,
-            locate: link.canLocate && link.control, copyPath: link.projectPath(pane) != nil)
+            locate: link.canLocate && link.control, copyPath: link.projectPath(pane) != nil,
+            launchWindow: launchBlocker == nil ? link.sharedWindows.first { window in
+                window.id == pane.windowID && !window.project.isEmpty && link.projects.contains { $0.id == window.project }
+            } : nil)
     }
 
     private func paneActions(_ pane: Pane, state: PaneMenuState) -> some View {
         let shortcut = state.shortcut
         return StableMenu(state: state) {
+            if let window = state.launchWindow {
+                Button("在此窗口新建终端", systemImage: "plus") {
+                    guard link.acceptsPane(pane, from: state.origin), launchBlocker == nil,
+                          link.sharedWindows.contains(window) else { return }
+                    windowChoice = (window, state.origin)
+                }
+            }
             copyActions(pane)
             Button(state.pinned ? "取消收藏" : "收藏置顶", systemImage: state.pinned ? "star.slash" : "star") {
                 guard link.acceptsPane(pane, from: state.origin), link.pinned(pane) == state.pinned else { return }
@@ -883,13 +894,15 @@ struct Console: View {
             .disabled(busy).accessibilityHint("轻点进入，长按预览，松开返回")
     }
 
-    private func paneRow(_ pane: Pane, titles: Link.PaneTitles, group: String = "", recent: Bool = false) -> some View {
+    private func paneRow(_ pane: Pane, titles: Link.PaneTitles, group: String = "", recent: Bool = false, single: Bool = false) -> some View {
         let selected = pane.id == link.target && !link.missingSession
         let state = paneMenuState(pane)
         let signal = link.signal(for: pane)
         let activity = signal == .failed && pane.state != "failed" ? "触发告警" : pane.activity
         let pinned = state.pinned
-        let row = titles.row(pane, projectFirst: recent || grouping == "all" || pinned, group: group)
+        let window = link.sharedWindows.first { $0.id == pane.windowID }
+        let projectFirst = single || recent || grouping == "all" || pinned
+        let row = titles.row(pane, projectFirst: projectFirst, group: group, window: window, single: single)
         let expanded = typeSize.isAccessibilitySize
         let status = HStack(spacing: 5) {
             if pane.unread {
@@ -913,7 +926,7 @@ struct Console: View {
                         HStack(spacing: 6) {
                             Text(row.title)
                                 .font(.body.weight(.medium)).foregroundStyle(.primary)
-                                .lineLimit(expanded ? nil : 1).truncationMode(.middle)
+                                .lineLimit(expanded ? nil : (projectFirst ? 2 : 1)).truncationMode(.middle)
                             if row.subtitle.isEmpty && !expanded {
                                 Spacer(minLength: 0)
                                 status
@@ -953,11 +966,11 @@ struct Console: View {
 
     private func paneSection(_ group: PaneGroup, titles: Link.PaneTitles) -> some View {
         let searching = !paneQuery.isEmpty || filter != .all
+        let window = grouping == "window" ? link.sharedWindows.first { $0.id == group.id } : nil
         let folded = !searching && link.foldedGroup(group.id, mode: grouping)
         return Section {
-            if !folded { ForEach(group.panes) { paneRow($0, titles: titles, group: group.title) } }
+            if !folded { ForEach(group.panes) { paneRow($0, titles: titles, group: window?.name ?? group.title) } }
         } header: {
-            let window = grouping == "window" ? link.sharedWindows.first { $0.id == group.id } : nil
             HStack {
                 Button { link.toggleGroup(group.id, mode: grouping) } label: {
                     HStack(spacing: 8) {
@@ -1112,7 +1125,15 @@ struct Console: View {
             if groups.isEmpty && inactive.isEmpty {
                 Text(paneQuery.isEmpty && filter == .all ? (link.projectFilter == nil ? "暂无共享终端" : "该项目暂无共享终端") : "没有匹配的终端").foregroundStyle(Ink.muted)
             }
-            ForEach(groups) { group in paneSection(group, titles: titles) }
+            ForEach(grouping == "window" ? titles.windowSections(groups) : groups) { group in
+                if group.singleWindows {
+                    Section(group.title) {
+                        ForEach(group.panes) { pane in paneRow(pane, titles: titles, single: true) }
+                    }
+                } else {
+                    paneSection(group, titles: titles)
+                }
+            }
             if !inactive.isEmpty {
                 Section {
                     ForEach(inactive) { window in windowRow(window) }
