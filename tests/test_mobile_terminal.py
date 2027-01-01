@@ -4052,3 +4052,46 @@ def test_pairing_vault_items_are_independent(share, tmp_path):
     assert mobile.mobile_keys.unlock(second)
     mobile.mobile_keys.forget(second)
     assert not mobile.mobile_keys._backend().items
+
+
+def test_unchanged_phone_display_reuses_only_cells(share, monkeypatch):
+    import pyte
+    from unittest.mock import Mock
+    from PyQt6.QtGui import QColor
+    from terminal_screen import CompatibleHistoryScreen
+
+    dialog, _ = share
+    term = dialog.terminal
+    term.screen = CompatibleHistoryScreen(30, 4, history=10)
+    term._render_epoch = 0
+    term._get_char_color = lambda *args, **kwargs: QColor("#334455")
+    stream = pyte.Stream(term.screen)
+    stream.feed("\x1b[31mBird\r\nNest")
+    phone, frames = connect(dialog, {"secret": dialog.secret, "v": 2, "colors": "1"})
+    wait_for(lambda: frames)
+    dialog.approve()
+    wait_for(lambda: "screen" in frames[-1])
+    render = Mock(wraps=mobile.phone_screen)
+    monkeypatch.setattr(mobile, "phone_screen", render)
+    dialog.refresh()
+    render.assert_not_called()
+    # Permission changes deliberately invalidate the whole frame.
+    dialog.control.click()
+    wait_for(lambda: frames[-1]["control"])
+    render.assert_called_once()
+    render.reset_mock()
+
+    term._get_char_color = lambda *args, **kwargs: QColor("#556677")
+    term._render_epoch += 1
+    dialog.refresh()
+    wait_for(lambda: frames[-1]["colors"][0][2] == 0x556677)
+    term.screen.cursor_back(1)
+    dialog.refresh()
+    wait_for(lambda: frames[-1]["cursor"] == 8)
+    stream.feed("\x1b[S")
+    dialog.refresh()
+    wait_for(lambda: frames[-1]["screen"].startswith("Nest"))
+    term.screen.resize(4, 20)
+    dialog.refresh()
+    assert render.call_count == 4
+    phone.abort()

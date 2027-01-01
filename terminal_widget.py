@@ -1713,7 +1713,9 @@ class TerminalWidget(TerminalInputMixin, TerminalMouseMixin,
         screen = CompatibleHistoryScreen(previous.columns, previous.lines,
                                          history=previous.history.size)
         screen.set_mode(pyte.modes.LNM)
-        screen.buffer = previous.buffer
+        # Transfer rows only. The old defaultdict factory captures its screen
+        # and would keep using that process's reverse-video mode for new rows.
+        screen.buffer.update(previous.buffer)
         screen.history = previous.history
         screen._total_history_lines = previous._total_history_lines
         screen.cursor.x = min(previous.cursor.x, screen.columns - 1)

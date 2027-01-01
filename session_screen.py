@@ -1,5 +1,6 @@
 """Transfer terminal cells as data. Never replay historical control sequences."""
 import re
+from functools import lru_cache
 
 import pyte
 from pyte.screens import Char, Margins, StaticDefaultDict
@@ -56,6 +57,10 @@ def snapshot(s):
 
 def restore(data, cols, rows):
     s, stream = new_screen(*data['size'])
+
+    # A snapshot repeats the same immutable glyph/style pairs across many
+    # rows. Style indexes belong only to this snapshot, so keep reuse local.
+    @lru_cache(maxsize=8192)
     def cell(value, index):
         return Char(value, *data['styles'][index])
 

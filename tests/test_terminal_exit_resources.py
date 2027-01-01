@@ -190,3 +190,20 @@ def test_natural_exit_closes_old_descriptors_before_reusing_backend():
         assert backend.write(b'new input\n')
     finally:
         backend.stop()
+
+
+def test_restart_drops_previous_screen_and_its_row_factory(app):
+    import gc
+    import weakref
+
+    term = TerminalWidget()
+    try:
+        term.stream.feed("cedar\x1b[?5h")
+        previous = weakref.ref(term.screen)
+        term._reset_process_screen()
+        gc.collect()
+        assert previous() is None
+        assert term.screen.display[0].startswith("cedar")
+        assert not term.screen.buffer[2].default.reverse
+    finally:
+        term.cleanup()

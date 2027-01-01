@@ -16,7 +16,7 @@ import unicodedata
 from collections import namedtuple
 from copy import copy
 from dataclasses import dataclass, field
-from functools import lru_cache
+from functools import lru_cache, wraps
 
 import pyte
 from wcwidth import wcswidth
@@ -45,6 +45,7 @@ LinkedChar = namedtuple("LinkedChar", (*Char._fields, "hyperlink"))
 
 # Common immutable cells can be shared by every scrollback line.
 _PLAIN_CELLS = {c: Char(c) for c in map(chr, range(32, 127))}
+_REVERSE_BLANK = Char(" ", reverse=True)
 
 
 @lru_cache(maxsize=128)
@@ -85,7 +86,7 @@ def _cell_is_blank(ch) -> bool:
             and not getattr(ch, 'hyperlink', None))
 
 
-def reflow_rows(rows, soft_flags, new_columns, old_columns=None, *, default_char=None):
+def reflow_rows(rows, soft_flags, new_columns, old_columns=None, *, default_char=None, defer_dense=False):
     """把物理行按软换行标记拼成逻辑行，再按 new_columns 重新折行（纯函数）。
 
     输入格式：
@@ -97,6 +98,7 @@ def reflow_rows(rows, soft_flags, new_columns, old_columns=None, *, default_char
         soft_flags  —— soft_flags[i] 为 True 表示第 i 行与下一行同属一个逻辑行
                        （终端 DECAWM 自动换行）。
         new_columns —— 新的终端列宽。
+        defer_dense —— 收窄屏幕时，稠密行暂用可迭代的列/字符对，跳过被淘汰行的字典构造。
         default_char —— 提供时直接构建屏幕行，避免保留整段历史的临时元组。
         old_columns —— 旧列宽；用于把软换行行的尾部空洞补齐到整行宽度，
                        保持逻辑行内的相对位置（None 时不补）。
@@ -142,6 +144,20 @@ def reflow_rows(rows, soft_flags, new_columns, old_columns=None, *, default_char
             line.update(cells)
             out_rows.append(line)
 
+    def append_dense(chars):
+        for start in range(0, len(chars), new_columns):
+            pairs = enumerate(chars[start:start + new_columns])
+            if defer_dense:
+                out_rows.append(pairs)
+            else:
+                append_rebuilt(pairs)
+            new_starts.append((li, start))
+            out_soft.append(start + new_columns < len(chars))
+
+    @lru_cache(maxsize=4)
+    def ordered_keys(count):
+        return list(range(count))
+
     old_starts, new_starts = [], []
     wcw = _cell_width
     li = 0  # 逻辑行序号
@@ -174,6 +190,31 @@ def reflow_rows(rows, soft_flags, new_columns, old_columns=None, *, default_char
                 li += 1
                 i = j + 1
                 continue
+
+        # Dense terminal logs have sequential dictionary keys. Avoid
+        # sorting and allocating (column, cell) tuples for every glyph on
+        # both shrink and expansion. Keep sparse edits and wide cells below.
+        tail = rows[j]
+        end = tail.get(len(tail) - 1) if isinstance(tail, dict) else None
+        if (end and end.data and end.data.isascii() and not _cell_is_blank(end)
+                and old_columns is not None):
+            chars = []
+            for k in range(i, j + 1):
+                part = rows[k]
+                if not isinstance(part, dict) or (k < j and len(part) != old_columns):
+                    break
+                if list(part) != ordered_keys(len(part)):
+                    break
+                chars.extend(part.values())
+            else:
+                text = ''.join([c[0] for c in chars])
+                if text.isascii() and len(text) == len(chars):
+                    for k in range(i, j + 1):
+                        old_starts.append((li, (k - i) * old_columns))
+                    append_dense(chars)
+                    li += 1
+                    i = j + 1
+                    continue
 
         # ---- 慢路径：惰性转换为有序单元格列表 ----
         conv = [r if type(r) is list else sorted(r.items())
@@ -236,13 +277,7 @@ def reflow_rows(rows, soft_flags, new_columns, old_columns=None, *, default_char
                     cells = cells[:idx_last + 1]
                 chars += [c[1] for c in cells]
                 line_off = len(chars)
-            total_len = len(chars)
-            s = 0
-            while s < total_len:
-                append_rebuilt(enumerate(chars[s:s + new_columns]))
-                new_starts.append((li, s))
-                s += new_columns
-                out_soft.append(s < total_len)
+            append_dense(chars)
             li += 1
             i = j + 1
             continue
@@ -438,6 +473,30 @@ class _ReadlineContinuation:
         return text
 
 
+def _bind_history_events(cls):
+    """Install pyte's event hooks once, outside the per-cell attribute lookup path."""
+    events = getattr(pyte.HistoryScreen, '_wrapped', None)
+    if not events:
+        return cls
+
+    def wrap(event, handler):
+        @wraps(handler)
+        def dispatch(self, *args, **kwargs):
+            self.before_event(event)
+            result = handler(self, *args, **kwargs)
+            self.after_event(event)
+            return result
+        return dispatch
+
+    # pyte 0.8 normally constructs a wrapper on every event lookup and
+    # checks the event set even for ordinary reads of cursor, columns, etc.
+    for event in events:
+        setattr(cls, event, wrap(event, getattr(cls, event)))
+    cls.__getattribute__ = pyte.Screen.__getattribute__
+    return cls
+
+
+@_bind_history_events
 class CompatibleHistoryScreen(pyte.HistoryScreen):
     """兼容性修复：处理新版 pyte 传递的 private 参数
     并实现备用屏幕缓冲区（mode 1049/47/1047），pyte 0.8 原生不支持。
@@ -457,6 +516,7 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
         self._drew_text = False
         self.graphics = TerminalGraphics()
         super().__init__(*args, **kwargs)
+        self.buffer.default_factory = self._new_row
         # 累计推入历史的总行数（用于滚动位置稳定化）
         self._total_history_lines = 0
         # 软换行标记直接挂在行对象上（line.soft_wrapped，见 is_soft_wrapped）。
@@ -464,6 +524,7 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
         # 集合里的陈旧 id 让新写的短行被误判成软换行（复制少换行、双击选词跨行、
         # resize 拼错行）。挂在对象上则生命周期与行一致，无需任何清理。
         self._in_draw = False
+        self._used_fallback_draw = False
 
         # 备用屏幕缓冲区支持
         self._in_alt_screen = False
@@ -491,6 +552,12 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
 
         # DSR/DA 应答写回进程的出口（widget 注入；None 时静默丢弃）
         self.process_input_writer = None
+
+    def _new_row(self):
+        # Keep pyte's per-line reverse-video default without allocating a
+        # fresh immutable blank and generic type metadata per history row.
+        blank = _REVERSE_BLANK if pyte.modes.DECSCNM in self.mode else _PLAIN_CELLS[" "]
+        return StaticDefaultDict(blank)
 
     def select_graphic_rendition(self, *attrs, **kwargs):
         # 移除 private 参数（新版 pyte 会传递，但基类不支持）
@@ -709,6 +776,7 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
         new_columns = columns if columns is not None else self.columns
         if new_lines == self.lines and new_columns == self.columns:
             return
+        self._phone_frame_token = None
         # A resize invalidates cell positions, but the sender can still finish
         # the current PNG and place it again by ID without retransmitting it.
         self.graphics.clear_placements(keep_transfer=True)
@@ -737,6 +805,7 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
     def _resize_alt_grid(self, new_lines, new_columns):
         # pyte shrinks by deleting from row zero. Old margins can
         # block the delete or leave rows beyond the new screen.
+        self._phone_frame_token = None
         self.margins = None
         shrinking = new_columns < self.columns
         super().resize(new_lines, new_columns)
@@ -814,27 +883,26 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
 
         default_char = self.default_char
         new_rows, new_soft, row_map = reflow_rows(
-            rows, flags, new_columns, old_columns, default_char=default_char)
+            rows, flags, new_columns, old_columns, default_char=default_char,
+            defer_dense=new_columns < old_columns)
 
-        # Both untouched rows and reflow results are ready for the screen.
-        line_objs = []
-        for cells in new_rows:
-            if isinstance(cells, StaticDefaultDict):
-                line_objs.append(cells)
-            else:
-                line_obj = StaticDefaultDict(default_char)
-                if cells:
-                    line_obj.update(cells)
-                line_objs.append(line_obj)
-
-        # 重新分配：尾部 new_lines 行进屏幕，其余进历史（变矮推入历史/变高拉回）
-        total = len(line_objs)
-        screen_n = min(total, new_lines)
-        hist_n = total - screen_n
+        # Preserve absolute row-map indexes but only materialize rows
+        # which fit in the bounded scrollback and the new viewport.
+        line_objs = new_rows
+        screen_n = min(len(line_objs), new_lines)
+        hist_n = len(line_objs) - screen_n
+        first_kept = max(0, hist_n - history.size)
+        for idx in range(first_kept, len(line_objs)):
+            cells = line_objs[idx]
+            if not isinstance(cells, StaticDefaultDict):
+                line = StaticDefaultDict(default_char)
+                line.update(cells)
+                line_objs[idx] = line
+            line_objs[idx].soft_wrapped = bool(new_soft[idx])
 
         old_hist_len = len(htop)
         history.top.clear()
-        history.top.extend(line_objs[:hist_n])  # deque maxlen 自动丢弃最老的行
+        history.top.extend(line_objs[first_kept:hist_n])
         # 累计计数按实际历史行数差额修正，保证渲染端滚动锚点（按差值补偿）不跳
         self._total_history_lines += len(history.top) - old_hist_len
 
@@ -850,11 +918,6 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
                 row_map, old_hist_len + cy, cursor.x)
             cursor.y = max(0, min(new_idx - hist_n, new_lines - 1))
             cursor.x = max(0, min(new_x, new_columns))
-
-        # 软换行标记直接写到新行对象上（复用的原行也按新结果覆盖）；
-        # 备用屏幕期间 resize 时 alt 缓冲区自身行的标记不受影响（挂在各自对象上）
-        for line_obj, flag in zip(line_objs, new_soft):
-            line_obj.soft_wrapped = bool(flag)
 
         if self._in_alt_screen or cursor is None or not keep or bottom_rows:
             return
@@ -943,7 +1006,17 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
         return self._SPLIT_SGR.sub(
             lambda m: '\r\n\r' + re.sub(r'\r\n\r|\r.', '', m[0]), text)
 
+    # A shared phone frame holds only this identity, never a reference back
+    # to the screen. Invalidate during parsing, before queued GUI signals.
+    _phone_frame_token = None
+
+    def phone_frame_token(self):
+        if self._phone_frame_token is None:
+            self._phone_frame_token = object()
+        return self._phone_frame_token
+
     def before_event(self, event):
+        self._phone_frame_token = None
         super().before_event(event)
         if self._conpty_resize is not None:
             if ((self._conpty_resize == "waiting" and event != "reset_mode") or
@@ -1332,6 +1405,7 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
         # Repair the end of each physical run before a pre-wrap can move
         # the cursor or scroll the damaged row into history.
         if not self._write_run(data):
+            self._used_fallback_draw = True
             super().draw(data)
         x = self.cursor.x
         if 0 < x < self.columns:
@@ -1386,15 +1460,19 @@ class CompatibleHistoryScreen(pyte.HistoryScreen):
         self._shift_rows(top, bottom, delta, save_history=not self._in_alt_screen)
 
     def _shift_rows(self, top, bottom, delta, *, save_history=False):
+        self._phone_frame_token = None  # CSI S/T bypass pyte history hooks.
         count = min(abs(delta), bottom - top + 1)
         if delta > 0:
             if save_history:
                 for y in range(top, top + count):
                     line = self.buffer[y]
-                    for column, cell in line.items():
-                        plain = _PLAIN_CELLS.get(cell.data)
-                        if plain is not None and cell == plain:
-                            line[column] = plain
+                    # Normal writes already share immutable cells. Only pyte's
+                    # fallback painter can leave a fresh Char for every letter.
+                    if self._used_fallback_draw:
+                        for column, cell in line.items():
+                            plain = _PLAIN_CELLS.get(cell.data)
+                            if plain is not None and cell == plain:
+                                line[column] = plain
                     self.history.top.append(line)
                 self._total_history_lines += count
             targets = range(top, bottom + 1)

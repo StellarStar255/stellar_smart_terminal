@@ -59,3 +59,35 @@ def test_unique_colours_do_not_grow_caches_indefinitely():
         stream.feed(f'\x1b[38;2;1;{i // 256};{i % 256}ma雨')
     assert _ascii_cells.cache_info().currsize <= 128
     assert _glyph_cell.cache_info().maxsize == 8192
+
+
+def test_event_hooks_follow_the_receiver_after_copy_and_paging():
+    from copy import copy
+
+    screen = CompatibleHistoryScreen(16, 4, history=12)
+    stream = pyte.Stream(screen)
+    stream.feed("Birch\r\n" * 14)
+    screen.prev_page()
+    assert screen.cursor.hidden
+    screen.draw("Oak")
+    assert screen.history.position == screen.history.size
+    assert not screen.cursor.hidden
+    token = screen.phone_frame_token()
+    other = copy(screen)
+    other.select_graphic_rendition(32)
+    assert other.phone_frame_token() is not token
+    assert screen.phone_frame_token() is token
+
+
+def test_history_rows_share_only_the_immutable_blank_for_their_video_mode():
+    screen = CompatibleHistoryScreen(16, 3, history=5)
+    stream = pyte.Stream(screen)
+    stream.feed("fern\r\n" * 6)
+    first, second = list(screen.history.top)[:2]
+    assert first is not second and first.default is second.default
+    assert first.default == screen.default_char
+    stream.feed("\x1b[?5h\x1b[2J")
+    assert screen._new_row().default == screen.default_char
+    assert screen.default_char.reverse
+    stream.feed("\x1b[?5l")
+    assert screen._new_row().default == first.default

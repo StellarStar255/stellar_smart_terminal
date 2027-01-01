@@ -526,6 +526,7 @@ class Pairing(QDialog):
         self.reset_stream({})
         self.identity = None
         self.last = None
+        self._last_screen_key = None
         self.deadline = 0.0
         self.image_job = None
         self.image_timer = QTimer(self)
@@ -3213,6 +3214,7 @@ class Pairing(QDialog):
                 return
         # Only render terminal cells when we can actually send this frame.
         colors = []
+        screen_key = None
         if waiting:
             screen = (label("请选择共享终端。", "Select a shared terminal.") if self.targets else
                       label("已连接电脑，等待终端启动。", "Connected. Waiting for a terminal to start."))
@@ -3221,7 +3223,20 @@ class Pairing(QDialog):
             if not term._screen_lock.acquire(blocking=False):
                 return
             try:
-                screen, cursor = phone_screen(term.screen, self.modern)
+                # Reuse only the display payload. Permissions, input state,
+                # mouse scope and the list of panes must be recomputed.
+                token = getattr(term.screen, "phone_frame_token", None)
+                if token is not None:
+                    pos = term.screen.cursor
+                    screen_key = (token(), pos.x, pos.y, pos.hidden, self.modern,
+                                  self.modern and self.colors_enabled, getattr(term, "_render_epoch", 0))
+                if self.last and screen_key is not None and screen_key == self._last_screen_key:
+                    screen, cursor = self.last["screen"], self.last.get("cursor")
+                    colors = self.last.get("colors", [])
+                else:
+                    screen, cursor = phone_screen(term.screen, self.modern)
+                    if self.modern and self.colors_enabled:
+                        colors = screen_colors(term, screen)
                 if frame.get("scrollback"):
                     frame["altScreen"] = ""
                     if getattr(term.screen, "_in_alt_screen", False):
@@ -3232,8 +3247,6 @@ class Pairing(QDialog):
                             frame["wheelEnabled"] = True
                 if self.modern and allowed and (scope := self.mouse_scope(term)) is not None:
                     frame["mouseScope"] = scope
-                if self.modern and self.colors_enabled:
-                    colors = screen_colors(term, screen)
             finally:
                 term._screen_lock.release()
         frame["screen"] = screen
@@ -3244,6 +3257,7 @@ class Pairing(QDialog):
             if colors:
                 frame["colors"] = colors
         state = frame
+        self._last_screen_key = screen_key
         if state == self.last:
             if (self.timer.isActive() and self.timer.interval() == 500
                     and time.monotonic() - self._unchanged_since >= 30):

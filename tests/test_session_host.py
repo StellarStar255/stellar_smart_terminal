@@ -3342,3 +3342,20 @@ def test_output_alert_upgrade_and_restart(home, monkeypatch, patterns, enabled):
             win.close()
             win.deleteLater()
             app.processEvents()
+
+
+def test_restored_cells_share_glyphs_only_within_one_snapshot_style():
+    def roundtrip(color):
+        screen, stream = new_screen(24, 3)
+        stream.feed((f"\x1b[{color}mAA林\x1b[0mA\r\n") * 9)
+        data = json.loads(json.dumps(snapshot(screen)))
+        restored, _ = restore(data, 24, 3)
+        assert json.loads(json.dumps(snapshot(restored))) == data
+        first, second = list(restored.history.top)[:2]
+        assert first[0] is second[1]
+        assert first[2] is second[2]
+        assert first[4].fg == "default"
+        return first[0].fg
+
+    assert roundtrip(32) == "green"
+    assert roundtrip(31) == "red"

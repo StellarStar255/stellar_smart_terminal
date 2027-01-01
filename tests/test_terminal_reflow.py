@@ -826,5 +826,24 @@ class TestScreenModuleSplit(unittest.TestCase):
                          f"terminal_screen 引入了 Qt 依赖: {r.stderr.decode(errors='replace')}")
 
 
+def test_dense_shrink_preserves_tail_cursor_and_sparse_edits():
+    import pyte
+    from terminal_screen import CompatibleHistoryScreen
+
+    small = CompatibleHistoryScreen(12, 3, history=4)
+    large = CompatibleHistoryScreen(12, 3, history=100)
+    for screen in (small, large):
+        stream = pyte.Stream(screen)
+        stream.feed("".join(f"plot{i:02} oak\r\n" for i in range(6)))
+        stream.feed("seedling\r\x1b[2P\x1b[8G!")
+        screen.resize(3, 4)
+    assert len(small.history.top) == 4
+    assert list(small.history.top) == list(large.history.top)[-4:]
+    assert small.display == large.display
+    assert (small.cursor.x, small.cursor.y) == (large.cursor.x, large.cursor.y)
+    row = cells_from_text("green fern")
+    assert reflow_rows([dict(reversed(row))], [False], 4, 12) == reflow_rows([row], [False], 4, 12)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

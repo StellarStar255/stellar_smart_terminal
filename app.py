@@ -741,11 +741,9 @@ def _enable_native_trace():
 
 def configure_gui_thread_scheduling():
     """缩短 CPU 密集的终端解析线程交还 GIL 的间隔，给 GUI 更多运行机会。"""
-    # 四个终端同时输出时，默认 5ms 时间片会让 Qt 绘制期间的多次 GIL
-    # 重获累积成 100~250ms 的事件延迟。1ms 在持续输出实测中不降低吞吐，
-    # 明显改善响应；保留启动器/用户已经设置的更短间隔。
-    if sys.getswitchinterval() > .001:
-        sys.setswitchinterval(.001)
+    # 多个终端同时刷屏时，Qt 绘制会多次重新获取 GIL。缩短等待，保留用户更短的设置。
+    if sys.getswitchinterval() > .0005:
+        sys.setswitchinterval(.0005)
 
 
 def _configure_linux_qt_platform():
