@@ -300,6 +300,7 @@ def test_remember_reconnect_reopen_and_revoke(share):
     assert trace in mobile.connection_report() and token not in mobile.connection_report()
     port = dialog.server.serverPort()
     dialog.control.setChecked(True)
+    dialog.share_presets.setChecked(True)
     client.abort()
     wait_for(lambda: dialog.phone is None)
     bad, bad_replies = connect(dialog, {"resume": "invalid"})
@@ -321,6 +322,7 @@ def test_remember_reconnect_reopen_and_revoke(share):
     client, replies = connect(again, {"resume": token})
     wait_for(lambda: any("screen" in m for m in replies))
     assert replies[-1]["control"]
+    assert replies[-1]["presetAccess"] and again.share_presets.isChecked()
     assert not again.isVisible()
     mobile.show_pairing(owner)
     assert again.isVisible()
@@ -725,9 +727,11 @@ def test_new_invitation_does_not_inherit_remembered_access(share):
     saved.multiple.click()
     saved.control.click()
     saved.launch.click()
+    saved.share_presets.click()
     assert all(saved.settings().values())
     saved.start.click()
     assert not any(saved.settings().values()) and not saved.control.isEnabled()
+    assert not saved.share_presets.isChecked()
     assert all(json.loads(path.read_text())["settings"].values())
     assert saved.device_file != path and not saved.remember.isHidden() and saved.revoke.isHidden()
     saved.reject()
@@ -4095,3 +4099,116 @@ def test_unchanged_phone_display_reuses_only_cells(share, monkeypatch):
     dialog.refresh()
     assert render.call_count == 4
     phone.abort()
+
+
+def test_project_presets_follow_live_permissions_and_session(share, monkeypatch, tmp_path):
+    dialog, writes = share
+    owner, term, _ = dialog.targets[dialog.primary]
+    owner._window_cwd = str(tmp_path / "Garden")
+    monkeypatch.setattr(mobile, "preset_shell_directory", lambda backend: term.get_cwd())
+    term.get_cwd = lambda: owner._window_cwd
+    owner.local_presets = [{"name": "花圃", "commands": ["echo rose", "echo lily"], "confirm_before_run": True},
+                           {"name": "bad", "commands": ["echo\x1b"]}]
+    owner.presets = [{"name": "Weather", "commands": ["echo sun"]}]
+    program = "shell"
+    monkeypatch.setattr(mobile, "phone_input_program", lambda term: program)
+    phone, frames = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: frames)
+    dialog.approve()
+    dialog.control.setChecked(True)
+    wait_for(lambda: frames[-1].get("control"))
+    origin = dict(target=dialog.selected, session=dialog.session_id(dialog.selected))
+
+    def request(**args):
+        start = len(frames)
+        phone.sendTextMessage(json.dumps({**origin, **args}))
+        field = "presetList" if "presetList" in args else "accepted"
+        wait_for(lambda: any(field in f for f in frames[start:]))
+        return next(f for f in frames[start:] if field in f)
+
+    assert "items" not in request(presetList="a")
+    dialog.share_presets.setChecked(True)
+    wait_for(lambda: frames[-1].get("presetAccess"))
+    assert "items" not in frames[-1]
+    listing = request(presetList="b")
+    assert listing["project"] == "Garden" and listing["omitted"] == 1
+    assert str(tmp_path) not in str(listing)
+    assert [r["scope"] for r in listing["items"]] == ["project", "global"]
+    assert "items" not in request(presetList="unchanged", version=listing["version"])
+    token = listing["items"][0]["id"]
+    dialog.toggle_read_only()
+    assert "items" not in request(presetList="paused")
+    assert not request(runPreset=token)["accepted"]
+    dialog.toggle_read_only()
+    assert dialog.share_presets.isChecked()
+    assert not request(runPreset=token, session="stale")["accepted"]
+    assert not request(runPreset=token, target="stale")["accepted"]
+    assert not request(runPreset=token, text="echo extra")["accepted"]
+    for program in ("codex", "ssh", "editor", None):
+        assert not request(runPreset=token)["accepted"]
+    program = "shell"
+    dialog.note_input(term)
+    assert not request(runPreset=token)["accepted"]
+    dialog.note_input(term, released=True)
+    term.get_cwd = lambda: str(tmp_path)
+    assert not request(runPreset=token)["accepted"]
+    term.get_cwd = lambda: owner._window_cwd
+    owner.local_presets[0]["commands"][0] = "echo tree"
+    assert not request(runPreset=token)["accepted"]
+    token = request(presetList="c")["items"][0]["id"]
+    assert not writes
+    assert request(runPreset=token)["accepted"]
+    assert writes == [b"echo tree\recho lily\r"]
+    dialog.control.setChecked(False)
+    assert not dialog.share_presets.isChecked()
+    assert "items" not in request(presetList="d")
+    assert not request(runPreset=token)["accepted"]
+    assert len(writes) == 1
+    phone.abort()
+
+
+@pytest.mark.skipif(not (os.sys.platform.startswith("linux") or os.sys.platform == "darwin"),
+                    reason="requires native foreground and cwd lookup")
+def test_phone_preset_real_shell_in_project(share, tmp_path, monkeypatch):
+    from terminal_backend import UnixBackend
+
+    monkeypatch.delenv("ENV", raising=False)
+    monkeypatch.delenv("BASH_ENV", raising=False)
+    dialog, _ = share
+    owner, term, _ = dialog.targets[dialog.primary]
+    directory = tmp_path.resolve() / "garden"
+    directory.mkdir()
+    owner._window_cwd = str(directory)
+    owner.local_presets = [{"name": "Order", "commands": ["echo spring > seasons", "echo summer >> seasons"]}]
+    backend = UnixBackend()
+    assert backend.start(["/bin/sh", "-i"], str(directory))
+    try:
+        term._backend = backend
+        term._write_to_backend = backend.write
+        dialog.targets[dialog.primary] = (owner, term, backend)
+        wait_for(lambda: mobile.phone_input_program(term) == "shell")
+        assert mobile.preset_shell_directory(backend) == str(directory)
+        phone, frames = connect(dialog, {"secret": dialog.secret, "v": 2})
+        wait_for(lambda: frames)
+        dialog.approve()
+        dialog.control.setChecked(True)
+        dialog.share_presets.setChecked(True)
+        wait_for(lambda: frames[-1].get("presetAccess"))
+        origin = dict(target=dialog.selected, session=dialog.session_id(dialog.selected))
+        phone.sendTextMessage(json.dumps(dict(origin, presetList="spring")))
+        wait_for(lambda: any("items" in f for f in frames))
+        catalog = next(f for f in frames if "items" in f)
+        assert not catalog["blocker"]
+        run = dict(origin, runPreset=catalog["items"][0]["id"])
+        phone.sendTextMessage(json.dumps(run))
+        wait_for(lambda: any(f.get("presetSent") for f in frames))
+        path = directory / "seasons"
+        wait_for(lambda: path.exists() and path.read_text().splitlines() == ["spring", "summer"])
+        assert backend.write(b"cd ..\r")
+        wait_for(lambda: mobile.preset_shell_directory(backend) == str(directory.parent))
+        phone.sendTextMessage(json.dumps(run))
+        wait_for(lambda: any(f.get("accepted") is False for f in frames))
+        assert not (directory.parent / "seasons").exists()
+        phone.abort()
+    finally:
+        backend.stop()

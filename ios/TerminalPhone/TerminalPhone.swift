@@ -1198,6 +1198,13 @@ struct Console: View {
                     else { NavigationLink { projectChooser } label: { label } }
                 }.accessibilityIdentifier("pane.newTerminal")
             }
+            if docked && !link.readOnly {
+                Button("快捷命令", systemImage: "bolt.fill") {
+                    typing = false
+                    showingCommands = true
+                }.disabled(busy || link.composerContext == nil)
+                    .accessibilityIdentifier("sidebar.presets")
+            }
             if filter == .all && link.projectFilter == nil && paneQuery.isEmpty && !link.recentPanes.isEmpty {
                 Section("最近使用") {
                     ForEach(link.recentPanes.prefix(allRecents ? 8 : 3)) { pane in
@@ -1816,8 +1823,8 @@ struct Console: View {
                 snapshot = link.frozen ?? link.screen ?? ""
                 copying = true
             })
-            let commands = { !busy && link.composerDestination?.persistent == true }
-            rows.append(action("常用命令", "star.square", disabled: !commands(), available: commands) {
+            let commands = { !busy && link.composerContext != nil }
+            rows.append(action("快捷命令", "bolt.fill", disabled: !commands(), available: commands) {
                 typing = false
                 showingCommands = true
             })
@@ -1982,7 +1989,7 @@ struct Console: View {
                     Group {
                         if let symbol = key.symbol { Image(systemName: symbol) }
                         else { Text(key.title) }
-                    }.frame(minWidth: key == .backtab ? 80 : key == .interrupt ? 60 : 32)
+                    }.frame(minWidth: key == .backtab ? 80 : key == .interrupt ? 60 : 28)
                 }
                 .accessibilityLabel(key.title)
                 .accessibilityHint(key.gestureHint)
@@ -2018,16 +2025,16 @@ struct Console: View {
             let conversation = link.conversationInput
             StableMenu(state: InputMenuState(program: link.inputProgram, origin: origin,
                 busy: busy, landscape: landscape, replies: landscape ? landscapeReplies : showReplies,
-                commands: link.composerDestination?.persistent == true,
+                commands: link.composerContext != nil,
                 photos: link.acceptsPhotos && link.retryPhoto == nil, pasted: !link.pastedPhotos.isEmpty,
                 conversation: conversation)) {
                 Menu {
                     conversationAction(origin, active: conversation)
-                    Button("常用命令", systemImage: "star.square") {
-                        guard link.acceptsMenu(origin, allowed: !busy && link.composerDestination?.persistent == true) else { return }
+                    Button("快捷命令", systemImage: "bolt.fill") {
+                        guard link.acceptsMenu(origin, allowed: !busy && link.composerContext != nil) else { return }
                         typing = false
                         showingCommands = true
-                    }.disabled(busy || link.composerDestination?.persistent != true)
+                    }.disabled(busy || link.composerContext == nil)
                     Toggle(landscape ? "横屏显示快捷回复栏" : "显示快捷回复栏", isOn: landscape ? $landscapeReplies : $showReplies)
                     Button("编辑多行文字", systemImage: "square.and.pencil") {
                         openDraft(from: origin)
@@ -2059,6 +2066,16 @@ struct Console: View {
                     Image(systemName: "plus.circle").font(.title3).frame(width: 32, height: landscape ? 36 : 42)
                 }.buttonStyle(.plain).accessibilityLabel("更多输入方式").allowsHitTesting(!busy)
             }.equatable()
+            Button {
+                typing = false
+                showingCommands = true
+            } label: {
+                Image(systemName: "bolt.fill").foregroundStyle(Ink.amber)
+            }
+            .frame(width: 34)
+            .accessibilityLabel("快捷命令")
+            .accessibilityIdentifier("terminal.presets")
+            .disabled(busy || link.composerContext == nil)
             let shortcuts = ShortcutKey.decode(shortcutLayout)
             ViewThatFits(in: .horizontal) {
                 shortcutRow(shortcuts)

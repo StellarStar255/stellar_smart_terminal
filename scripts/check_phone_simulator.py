@@ -150,6 +150,10 @@ def peer(folder, *, stress=False, relay=False, soak=False):
         panel = SimpleNamespace(_ordered_main_windows=lambda app: owners, _folder_aliases={}, _folder_key=lambda w: "")
         owner._iter_navigators = lambda: [panel]
         destination = owners[1]
+        destination.local_presets = [dict(name="Draw", commands=["echo line", "echo curve"])]
+        destination.presets = [dict(name="Palette", commands=["echo blue"])]
+        mobile.phone_input_program = lambda term: "shell"
+        mobile.preset_shell_directory = lambda backend: destination._window_cwd
         destination.active_terminal = None
         destination.tab_widget = SimpleNamespace(currentWidget=lambda: None, tabText=lambda i: "Sketch")
         destination._owns_terminal = lambda term: term.parent() is destination
@@ -174,6 +178,15 @@ def peer(folder, *, stress=False, relay=False, soak=False):
                     QTimer.singleShot(80, child._screen_lock.release)
                 (folder / "consumed").write_text(str(index + 1))
 
+            def write(data):
+                if index != 0 or data != b"echo line\recho curve\r" or (folder / "drawn").exists():
+                    (folder / "unexpected-write").touch()
+                    return False
+                (folder / "drawn").touch()
+                destination.local_presets = [dict(name="Draw", commands=["echo circle"])]
+                return True
+
+            child._write_to_backend = write
             child.start_process = start
             destination.tab_terminals[index] = [child]
             return index
@@ -205,6 +218,7 @@ def peer(folder, *, stress=False, relay=False, soak=False):
             dialog.approve()
             dialog.control.setChecked(True)
             if windows:
+                dialog.share_presets.setChecked(True)
                 dialog.launch.setChecked(True)
                 dialog.add_project(destination._window_cwd)
             dialog.hide()
@@ -409,6 +423,7 @@ private let trialSettings = try! JSONDecoder().decode(
                     assert (peers[0 if stress or windows else 1] / "consumed").exists()
                 if windows:
                     assert (peers[0] / "consumed").read_text() == "5"
+                    assert (peers[0] / "drawn").exists()
                 if soak:
                     stats = subprocess.check_output(["ps", "-p", str(pid), "-o", "time=,rss="], text=True).split()
                     print(f"elapsed={time.monotonic()-started:.2f} cpu={stats[0]} rssKiB={stats[1]}", flush=True)

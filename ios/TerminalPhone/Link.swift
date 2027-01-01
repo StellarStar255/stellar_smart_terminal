@@ -1310,6 +1310,95 @@ final class Link: ObservableObject {
 
     func clearProjectFilter() { projectFilter = nil }
 
+    struct DesktopPreset: Identifiable, Equatable {
+        let id, scope, title, text: String
+    }
+
+    struct PresetCatalog: Equatable {
+        let origin: MenuContext
+        let project, blocker, version: String
+        let items: [DesktopPreset]
+        let omitted: Int
+    }
+
+    @Published private(set) var presetAccess: Bool?
+    @Published private(set) var presetCatalog: PresetCatalog?
+    @Published private(set) var presetError = ""
+    private var presetRequest: (ticket: String, origin: MenuContext)?
+    private var presetTimeout: Task<Void, Never>?
+
+    func clearPresets() {
+        presetTimeout?.cancel()
+        presetTimeout = nil
+        presetRequest = nil
+        if presetCatalog != nil { presetCatalog = nil }
+        if !presetError.isEmpty { presetError = "" }
+    }
+
+    func fetchPresets() {
+        guard presetRequest == nil, presetAccess == true, let origin = composerContext?.menu,
+              let session = origin.session, let ws = socket else { return }
+        let ticket = UUID().uuidString
+        presetRequest = (ticket, origin)
+        var message = ["presetList": ticket, "target": origin.target, "session": session]
+        if let current = presetCatalog, current.origin == origin { message["version"] = current.version }
+        send(message, on: ws)
+        presetTimeout = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(8)) } catch { return }
+            guard let self, self.presetRequest?.ticket == ticket else { return }
+            self.clearPresets()
+            self.presetError = "读取超时，正在重试"
+        }
+    }
+
+    private func receivePresets(_ reply: [String: Any], ticket: String) {
+        guard let request = presetRequest, request.ticket == ticket else { return }
+        presetTimeout?.cancel()
+        presetRequest = nil
+        guard presetAccess == true, request.origin == composerContext?.menu else { clearPresets(); return }
+        let version = reply["version"] as? String ?? ""
+        let items: [DesktopPreset]
+        if let current = presetCatalog, current.origin == request.origin, !version.isEmpty, current.version == version {
+            items = current.items
+        } else if let rows = reply["items"] as? [[String: String]] {
+            var ids = Set<String>()
+            items = rows.compactMap { row -> DesktopPreset? in
+                guard let id = row["id"], ids.insert(id).inserted, let scope = row["scope"],
+                      ["global", "project"].contains(scope), let title = row["title"], let text = row["text"] else { return nil }
+                return DesktopPreset(id: id, scope: scope, title: title, text: text)
+            }
+        } else {
+            clearPresets()
+            presetError = reply["reason"] as? String ?? "无法读取快捷命令"
+            return
+        }
+        let catalog = PresetCatalog(origin: request.origin, project: reply["project"] as? String ?? "",
+                                    blocker: reply["blocker"] as? String ?? "请更新电脑端",
+                                    version: version, items: items, omitted: reply["omitted"] as? Int ?? 0)
+        if presetCatalog != catalog { presetCatalog = catalog }
+        if !presetError.isEmpty { presetError = "" }
+    }
+
+    func currentPreset(_ item: DesktopPreset) -> Bool {
+        guard let catalog = presetCatalog else { return false }
+        return presetAccess == true && catalog.origin == composerContext?.menu && catalog.items.contains(item)
+    }
+
+    var presetBlocker: String {
+        if inputProgram != .shell { return "请切换到空闲的本地 Shell 后执行" }
+        if !canUseMenuKey || inputBusy || !keystrokes.isEmpty || returnRetry != nil { return "请先处理终端输入或返回实时画面" }
+        return presetCatalog?.blocker ?? "等待读取快捷命令"
+    }
+
+    func runPreset(_ item: DesktopPreset) -> Bool {
+        guard currentPreset(item), presetBlocker.isEmpty, let session = menuContext.session,
+              let ws = socket else { return false }
+        commandStarted = .now
+        sending = true
+        send(["runPreset": item.id, "target": target, "session": session], on: ws)
+        return true
+    }
+
     struct PanePeek {
         let ticket = UUID().uuidString
         let pane: Pane
@@ -3357,6 +3446,11 @@ final class Link: ObservableObject {
                     return
                 }
                 self.lastResponse = .now
+                if let ticket = reply["presetList"] as? String {
+                    self.receivePresets(reply, ticket: ticket)
+                    self.receive(on: ws)
+                    return
+                }
                 if let ticket = reply["peek"] as? String {
                     self.finishPeek(ticket, reply["snapshot"] as? String)
                     self.receive(on: ws)
@@ -3401,6 +3495,11 @@ final class Link: ObservableObject {
                 }
                 if let text = reply["screen"] as? String {
                     self.mouseScope = reply["mouseScope"] as? String
+                    let access = reply["presetAccess"] as? Bool
+                    if self.presetAccess != access {
+                        self.clearPresets()
+                        self.presetAccess = access
+                    }
                     self.supportsPeek = reply["panePeek"] as? Bool == true
                     if let frame = reply["frameID"] as? String {
                         self.acknowledge(frame, adaptive: reply["adaptiveFrames"] as? Bool == true, on: ws)
@@ -3609,6 +3708,9 @@ final class Link: ObservableObject {
                         self.showDelivery(ok ? "已发送回车" : "", temporary: true)
                     }
                     self.commandStarted = nil
+                    if ok, reply["presetSent"] as? Bool == true {
+                        self.showDelivery("快捷命令已发送", temporary: true)
+                    }
                     if ok, reply["located"] as? Bool == true {
                         self.showDelivery("已在电脑上定位", temporary: true)
                     }
@@ -4346,6 +4448,8 @@ final class Link: ObservableObject {
         }
         draftRevision &+= 1
         endPeek()
+        clearPresets()
+        presetAccess = nil
         supportsPeek = false
         visitedOrder.removeAll()
         visitedScreens.removeAll()

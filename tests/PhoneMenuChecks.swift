@@ -427,6 +427,51 @@ final class MenuTests: XCTestCase {
         stable(item("分段阅读", in: app), samples: 4)
     }
 
+    func testDesktopPresets() {
+        let pad = UIDevice.current.userInterfaceIdiom == .pad
+        if pad { XCUIDevice.shared.orientation = .landscapeLeft }
+        defer { if pad { XCUIDevice.shared.orientation = .portrait } }
+        let app = launch(["-Presets"])
+        app.buttons[pad ? "sidebar.presets" : "terminal.presets"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Warmup"].firstMatch.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["Tempo"].firstMatch.exists)
+        XCTAssertTrue(app.staticTexts["echo tune\necho play"].firstMatch.exists)
+        app.buttons["执行"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["确认执行"].firstMatch.waitForExistence(timeout: 3))
+        app.buttons["取消"].firstMatch.tap()
+        app.buttons["填入编辑框"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["替换"].firstMatch.waitForExistence(timeout: 3))
+        app.buttons["取消"].firstMatch.tap()
+        let search = app.searchFields["搜索名称或命令内容"].firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 3))
+        search.tap()
+        search.typeText("tempo")
+        XCTAssertTrue(app.staticTexts["Warmup"].firstMatch.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["Tempo"].firstMatch.exists)
+    }
+
+    func testLocalCommandsWithOlderHost() {
+        let app = launch(["-LocalCommands"])
+        app.buttons["更多输入方式"].firstMatch.tap()
+        app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", "快捷命令", "terminal.presets")).firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Practice"].firstMatch.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["新建命令"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["执行"].firstMatch.exists)
+        app.buttons["填入编辑框"].firstMatch.tap()
+        let draft = app.descendants(matching: .any)["draft.inline"].firstMatch
+        XCTAssertTrue(draft.waitForExistence(timeout: 4))
+        XCTAssertEqual(draft.value as? String, "echo chime")
+    }
+
+    func testConversationPresets() {
+        let app = launch(["-Presets", "-Conversation"])
+        app.buttons["terminal.presets"].firstMatch.tap()
+        let run = app.buttons["执行"].firstMatch
+        XCTAssertTrue(run.waitForExistence(timeout: 3))
+        XCTAssertFalse(run.isEnabled)
+        XCTAssertTrue(app.buttons["填入编辑框"].firstMatch.isEnabled)
+    }
+
     func testPadSidebar() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
         XCUIDevice.shared.orientation = .landscapeLeft

@@ -386,6 +386,9 @@ struct CommandBox: View {
     @State private var editing: SavedCommand?
     @State private var replacement: Link.DraftReplacement<SavedCommand>?
     @State private var deleting: SavedCommand?
+    @State private var confirming: Link.DesktopPreset?
+    @State private var replacingPreset: Link.DraftReplacement<Link.DesktopPreset>?
+    @Environment(\.scenePhase) private var phase
     @State private var error = ""
 
     private var available: Bool { destination != nil && destination == link.composerDestination }
@@ -451,33 +454,122 @@ struct CommandBox: View {
         }
     }
 
+    private func matches(_ item: Link.DesktopPreset) -> Bool {
+        query.isEmpty || item.title.localizedCaseInsensitiveContains(query) || item.text.localizedCaseInsensitiveContains(query)
+    }
+
+    private func fillPreset(_ item: Link.DesktopPreset) {
+        guard available, link.currentPreset(item) else { error = "命令或终端已变化，请重新选择"; return }
+        fill(SavedCommand(title: item.title, text: item.text))
+    }
+
+    @ViewBuilder private func desktopSection(_ catalog: Link.PresetCatalog, project: Bool) -> some View {
+        let items = catalog.items.filter { ($0.scope == "project") == project && matches($0) }
+        if !items.isEmpty {
+            Section(project ? "当前项目 · " + catalog.project : "全局命令") {
+                ForEach(items) { item in
+                    VStack(alignment: .leading, spacing: 9) {
+                        Text(item.title).font(.headline)
+                        Text(item.text).font(.body.monospaced()).fixedSize(horizontal: false, vertical: true)
+                        HStack {
+                            Button("填入编辑框", systemImage: "square.and.pencil") {
+                                if link.draft.isEmpty || link.draft == item.text { fillPreset(item) }
+                                else { replacingPreset = link.replacement(for: item) }
+                            }
+                            Spacer()
+                            Button("执行", systemImage: "play.fill") { confirming = item }
+                                .disabled(!link.presetBlocker.isEmpty)
+                                .opacity(link.presetBlocker.isEmpty ? 1 : 0.4)
+                        }.buttonStyle(.borderless)
+                    }.padding(.vertical, 4)
+                }
+            }.textCase(nil)
+        }
+    }
+
+    @ViewBuilder private var desktopCommands: some View {
+        if link.presetAccess == nil {
+            Text("更新电脑端后可读取项目和全局快捷命令。").foregroundStyle(.secondary)
+        } else if link.presetAccess == false {
+            Text("请在电脑端「共享与权限」允许输入，并勾选「共享项目和全局快捷命令」。").foregroundStyle(.secondary)
+        } else if let catalog = link.presetCatalog, catalog.origin == link.menuContext {
+            if !link.presetBlocker.isEmpty {
+                Label(link.presetBlocker, systemImage: "info.circle").font(.footnote).foregroundStyle(.secondary)
+            }
+            desktopSection(catalog, project: true)
+            desktopSection(catalog, project: false)
+            if catalog.items.isEmpty && query.isEmpty { Text("电脑端暂无快捷命令").foregroundStyle(.secondary) }
+            if catalog.omitted > 0 {
+                Text("已略过 \(catalog.omitted) 条过长或格式不支持的命令。").font(.footnote)
+            }
+        } else if !link.presetError.isEmpty {
+            Text(link.presetError).foregroundStyle(.orange)
+        } else { ProgressView("正在读取电脑端命令") }
+    }
+
     var body: some View {
         NavigationStack {
             List {
                 if !error.isEmpty { Text(error).foregroundStyle(.orange) }
-                Section {
-                    Button("新建命令", systemImage: "plus") { editing = SavedCommand() }
-                    if !link.draft.isEmpty {
-                        Button("从当前草稿添加", systemImage: "doc.on.doc") { editing = SavedCommand(text: link.draft) }
-                    }
-                } footer: { Text("仅在本机为这台电脑保存。填入后需手动发送，请勿保存密码。") }
-                commandSection(true)
-                commandSection(false)
-                if !query.isEmpty && !entries.contains(where: { $0.matches(query) }) {
+                desktopCommands
+                if destination?.persistent == true {
+                    Section {
+                        Button("新建命令", systemImage: "plus") { editing = SavedCommand() }
+                        if !link.draft.isEmpty {
+                            Button("从当前草稿添加", systemImage: "doc.on.doc") { editing = SavedCommand(text: link.draft) }
+                        }
+                    } header: { Text("本机常用命令") } footer: { Text("仅在本机为这台电脑保存。填入后需手动发送，请勿保存密码。") }
+                    commandSection(true)
+                    commandSection(false)
+                }
+                if !query.isEmpty && !entries.contains(where: { $0.matches(query) })
+                    && link.presetCatalog?.items.contains(where: matches) != true {
                     Text("没有匹配的命令").foregroundStyle(.secondary)
                 }
             }
             .disabled(!available)
-            .navigationTitle("常用命令").navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $query, prompt: "搜索名称或命令内容")
+            .navigationTitle("快捷命令").navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索名称或命令内容")
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) { EditButton().disabled(!query.isEmpty || entries.count < 2) }
+                if entries.count > 1 { ToolbarItem(placement: .topBarLeading) { EditButton().disabled(!query.isEmpty) } }
                 ToolbarItem(placement: .topBarTrailing) { Button("关闭") { dismiss() } }
             }
             .onAppear {
-                guard let key = link.composerDestination, key.persistent else { error = "请连接已配对的电脑"; return }
-                do { entries = try DraftStore.commands(key.computer); destination = key }
+                guard let key = link.composerDestination else { dismiss(); return }
+                destination = key
+                guard key.persistent else { return }
+                do { entries = try DraftStore.commands(key.computer) }
                 catch { self.error = "无法读取常用命令，请解锁后重试" }
+            }
+            .task(id: link.presetAccess == true && phase == .active) {
+                guard link.presetAccess == true, phase == .active else { link.clearPresets(); return }
+                while !Task.isCancelled {
+                    link.fetchPresets()
+                    do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                }
+            }
+            .onChange(of: link.menuContext) { _, _ in dismiss() }
+            .onChange(of: link.control) { _, allowed in if !allowed { dismiss() } }
+            .onDisappear { link.clearPresets() }
+            .onChange(of: link.presetCatalog) { _, _ in
+                if let confirming, !link.currentPreset(confirming) { self.confirming = nil }
+                if let replacingPreset, !link.currentPreset(replacingPreset.value) { self.replacingPreset = nil }
+            }
+            .alert("在当前终端执行？", isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }), presenting: confirming) { item in
+                Button("确认执行") {
+                    if link.runPreset(item) { dismiss() }
+                    else { error = "终端或命令已变化，未发送，请重新核对" }
+                }
+                Button("取消", role: .cancel) {}
+            } message: { item in
+                Text(link.compactSelectedName + "\n" + item.title + "\n\n" + item.text)
+            }
+            .alert("替换当前未发送的草稿？", isPresented: Binding(get: { replacingPreset != nil }, set: { if !$0 { replacingPreset = nil } }), presenting: replacingPreset) { request in
+                Button("替换", role: .destructive) {
+                    guard link.canReplace(request) else { error = "终端或草稿已变化，请重新选择"; return }
+                    fillPreset(request.value)
+                }
+                Button("取消", role: .cancel) {}
             }
             .sheet(item: $customizing) { entry in
                 CommandParameters(entry: entry, link: link, destination: destination) { text in

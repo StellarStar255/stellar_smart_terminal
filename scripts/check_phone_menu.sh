@@ -131,6 +131,16 @@ extension Link {
         remoteControl = true
         canLocate = true
         target = "piano"
+        if ProcessInfo.processInfo.arguments.contains("-Presets") {
+            draftKey = DraftKey(computer: "studio", pane: "music", persistent: false)
+            draft = "Original note"
+            presetAccess = true
+            if ProcessInfo.processInfo.arguments.contains("-Conversation") { inputProgram = .codex }
+        }
+        if ProcessInfo.processInfo.arguments.contains("-LocalCommands") {
+            draftKey = DraftKey(computer: "studio", pane: "music", persistent: true)
+            try! DraftStore.saveCommands([SavedCommand(title: "Practice", text: "echo chime")], for: "studio")
+        }
         if ProcessInfo.processInfo.arguments.contains("-Recovery") {
             draftKey = DraftKey(computer: "music", pane: "piano", persistent: false)
             draft = "First score"
@@ -372,6 +382,17 @@ s = p.read_text().replace("        guard acceptsSelection(origin) else { return 
             queued?()
             return
         }""")
+# Exercise the real catalog decoder without connecting to a desktop.
+s = s.replace("    func fetchPresets() {", r"""    func fetchPresets() {
+        if ProcessInfo.processInfo.arguments.contains("-Presets") {
+            presetRequest = ("fixture", menuContext)
+            receivePresets(["project": "Concert", "blocker": "", "items": [
+                ["id": "one", "scope": "project", "title": "Warmup", "text": "echo tune\necho play"],
+                ["id": "two", "scope": "global", "title": "Tempo", "text": "echo tempo"]
+            ]], ticket: "fixture")
+            return
+        }
+""")
 # Mirror warm suspension in this socketless test app.
 s = s.replace("    func background() {", """    func background() {
         if ProcessInfo.processInfo.arguments.contains("-PhotoStudio") {

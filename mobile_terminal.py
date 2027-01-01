@@ -386,6 +386,19 @@ def phone_input_program(term):
     return None
 
 
+def preset_shell_directory(backend):
+    # A nested shell may be in a different directory. Never authorize an execution
+    # using the parent shell's path or a cached cwd after a failed lookup.
+    from terminal_widget import _cwd_via_native
+    try:
+        pid = backend._child_pid
+        if pid and os.tcgetpgrp(backend._master_fd) == pid:
+            return _cwd_via_native(pid)
+    except (OSError, AttributeError, TypeError, ValueError):
+        pass
+    return None
+
+
 def phone_screen(screen, include_cursor):
     """Map terminal cells to a TextKit UTF-16 position within the same snapshot."""
     rows = [line.rstrip() for line in screen.display]
@@ -570,6 +583,10 @@ class Pairing(QDialog):
         self.scrollback = QCheckBox(label("允许读取回滚历史（含共享前的输出）",
                                          "Allow scrollback, including output before sharing"))
         self.scrollback.toggled.connect(self.history_changed)
+        self.share_presets = QCheckBox(label("共享项目和全局快捷命令（含命令内容）",
+                                            "Share project and global presets, including their contents"))
+        self.share_presets.setEnabled(False)
+        self.share_presets.toggled.connect(self.refresh_if_active)
         self.control.setEnabled(False)
         self.control.toggled.connect(self.refresh_if_active)
         self.control.toggled.connect(self.cancel_image)
@@ -624,10 +641,12 @@ class Pairing(QDialog):
         except (OSError, ValueError, KeyError, TypeError):
             pass
         self.host.textActivated.connect(self.remember_address)
-        for option in (self.multiple, self.control, self.launch, self.follow, self.follow_ssh, self.scrollback, self.same_project, self.window_list):
+        access_options = (self.multiple, self.control, self.launch, self.follow, self.follow_ssh,
+                          self.scrollback, self.share_presets, self.same_project, self.window_list)
+        for option in access_options:
             option.toggled.connect(self.save_settings)
         self.expiry_prompt = None
-        for option in (self.control, self.launch, self.multiple, self.follow, self.follow_ssh, self.scrollback, self.same_project, self.window_list):
+        for option in access_options:
             option.toggled.connect(self.publish_state)
             option.toggled.connect(self.log_permissions)
         self.nickname.editingFinished.connect(self.publish_state)
@@ -708,7 +727,7 @@ class Pairing(QDialog):
         self.update_startup_note()
         connection.addStretch()
         permissions = page(label("共享与权限", "Permissions"))
-        for widget in (self.target_label, self.multiple, self.same_project, self.window_list, self.follow, self.follow_ssh, self.scrollback, self.control, self.launch, self.project_names, self.background_button):
+        for widget in (self.target_label, self.multiple, self.same_project, self.window_list, self.follow, self.follow_ssh, self.scrollback, self.control, self.share_presets, self.launch, self.project_names, self.background_button):
             permissions.addWidget(widget)
         folders = QHBoxLayout()
         folders.addWidget(self.project_picker)
@@ -882,6 +901,7 @@ class Pairing(QDialog):
         self.window_list.setChecked(record.get("window_list") is True)
         self.control.setEnabled(True)
         self.control.setChecked(saved.get("control") is True)
+        self.share_presets.setChecked(self.control.isChecked() and record.get("share_presets") is True)
         self.launch.setChecked(self.control.isChecked() and saved.get("launch") is True)
         if self.saved_projects is not None and folders != list(map(str, self.saved_projects)):
             self.save_settings()
@@ -898,6 +918,7 @@ class Pairing(QDialog):
             name = self.nickname.text().strip()
             updated = {"name": name, "settings": options, "duration": self.duration.currentData(), "autostart": self.autostart.isChecked(),
                        "same_project": self.same_project.isChecked(), "window_list": self.window_list.isChecked(),
+                       "share_presets": self.share_presets.isChecked(),
                        "scrollback": self.scrollback.isChecked(), "follow": self.follow.isChecked(), "follow_ssh": self.follow_ssh.isChecked()}
             if self.saved_projects is not None:
                 updated["projects"] = list(map(str, self.saved_projects))
@@ -1094,7 +1115,9 @@ class Pairing(QDialog):
 
     def input_permission(self, enabled):
         self.launch.setEnabled(enabled)
+        self.share_presets.setEnabled(enabled)
         if not enabled:
+            self.share_presets.setChecked(False)
             self.launch.setChecked(False)
 
     def launch_changed(self, enabled):
@@ -1866,6 +1889,8 @@ class Pairing(QDialog):
                            else label("只读", "Read only")]
             if self.launch.isChecked():
                 permissions.append(label("可新建终端", "Can launch terminals"))
+            if self.share_presets.isChecked() and self.control.isChecked():
+                permissions.append(label("快捷命令", "Presets"))
         if self.multiple.isChecked():
             if self.window_list.isChecked():
                 permissions.append(label("窗口列表", "Window list"))
@@ -2388,6 +2413,7 @@ class Pairing(QDialog):
             self.update_startup_note()
             self.nickname.clear()
             self.scrollback.setChecked(False)
+            self.share_presets.setChecked(False)
             self.revoke.hide()
             self.remember.show()
             self.update_device_label()
@@ -2749,6 +2775,91 @@ class Pairing(QDialog):
         reply = {"click": ticket, "clicked": ok} if click else {"history": ticket, "scrolled": ok}
         socket.sendTextMessage(json.dumps(reply))
 
+    def preset_catalog(self, key, session):
+        # Use the same in-memory project as the desktop palette. Never read files
+        # from a path supplied by a client, or include history and usage records.
+        owner = self.targets[key][0]
+        directory = getattr(owner, "_window_cwd", None)
+        rows, omitted, size = [], 0, 0
+        for scope, presets in (("project", getattr(owner, "local_presets", []) if directory else []),
+                               ("global", getattr(owner, "presets", []))):
+            for index, preset in enumerate(presets):
+                commands = preset.get("commands") if isinstance(preset, dict) else None
+                if not isinstance(commands, list) or not commands or not all(isinstance(c, str) for c in commands):
+                    omitted += 1
+                    continue
+                text = "\n".join(commands)
+                name = str(preset.get("name") or "未命名")
+                if (not text.strip() or len(text) > 16384 or len(name) > 256
+                        or any(c != "\n" and unicodedata.category(c) in {"Cc", "Cs", "Zl", "Zp"}
+                               for c in text) or any(unicodedata.category(c) in {"Cc", "Cs"} for c in name)):
+                    omitted += 1
+                    continue
+                row = dict(scope=scope, title=name, text=text)
+                length = len(json.dumps(row)) + 64
+                if size + length > 256 * 1024:
+                    omitted += 1
+                    continue
+                size += length
+                identity = [self.connection_id, key, session, str(directory), index, row]
+                row["id"] = hashlib.blake2s(json.dumps(identity).encode(), key=self.project_group_key,
+                                             digest_size=16).hexdigest()
+                rows.append(row)
+        version = hashlib.blake2s("".join(row["id"] for row in rows).encode(), digest_size=16).hexdigest()
+        return dict(items=rows, version=version, omitted=omitted, project=Path(directory).name if directory else "")
+
+    def preset_blocker(self, key):
+        owner, term, backend = self.targets[key]
+        if (self.input_turn(term) or getattr(term, "_native_paste_queue", None)
+                or getattr(term, "_preset_pending", False) or getattr(term, "input_buffer", "")):
+            return "终端有未完成的输入，请先处理"
+        if getattr(term.screen, "_in_alt_screen", False) or phone_input_program(term) != "shell":
+            return "请切换到空闲的本地 Shell 后执行"
+        directory = getattr(owner, "_window_cwd", None)
+        cwd = preset_shell_directory(backend)
+        if not directory or not cwd or Path(directory) != Path(cwd):
+            return "无法确认 Shell 位于当前项目目录，请核对工作目录"
+        return ""
+
+    def phone_presets(self, socket, message):
+        listing = "presetList" in message
+        action = "presetList" if listing else "runPreset"
+        token, key, session = (message.get(k) for k in (action, "target", "session"))
+        reply = {"presetList": token} if listing else {"accepted": False}
+        if not isinstance(token, str) or not 1 <= len(token) <= 64:
+            return
+        version = message.pop("version", None) if listing else None
+        if (set(message) != {action, "target", "session"} or self._background_busy
+                or not self.modern or not self.share_presets.isChecked()
+                or not self.permits(socket, key) or session != self.session_id(key)):
+            reply["reason"] = "终端或快捷命令共享权限已变化，请重新打开"
+        else:
+            catalog = self.preset_catalog(key, session)
+            blocker = self.preset_blocker(key)
+            if listing:
+                if version == catalog["version"]:
+                    del catalog["items"]
+                reply.update(catalog, blocker=blocker)
+            elif blocker:
+                reply["reason"] = blocker
+            else:
+                row = next((item for item in catalog["items"] if item["id"] == token), None)
+                if not row:
+                    reply["reason"] = "命令或项目已变化，请刷新后重新确认"
+                else:
+                    term = self.targets[key][1]
+                    # One write, no queued callbacks that might outlive the validated shell.
+                    data = (row["text"].replace("\n", "\r") + "\r").encode()
+                    with phone_write(term):
+                        sent = term._write_to_backend(data)
+                    if sent:
+                        self.note_input(term, released=True, text=False)
+                        reply.update(accepted=True, presetSent=True)
+                        self.echo_timer.start(55)
+                    else:
+                        reply["reason"] = "未确认写入，请核对终端后再试"
+        socket.sendTextMessage(json.dumps(reply))
+
     def read_page(self, socket, message):
         ticket = message.get("history")
         if not isinstance(ticket, str) or len(ticket) > 64:
@@ -2921,6 +3032,9 @@ class Pairing(QDialog):
             socket.sendTextMessage('{"pong":true}')
             return
         self.prune()
+        if "presetList" in message or "runPreset" in message:
+            self.phone_presets(socket, message)
+            return
         if "peek" in message:
             self.peek_pane(socket, message)
             return
@@ -3023,6 +3137,7 @@ class Pairing(QDialog):
                               port=self.server.serverPort(), name=self.nickname.text().strip(),
                               settings=self.settings(), duration=self.duration.currentData(),
                               window_list=self.window_list.isChecked(), same_project=self.same_project.isChecked(),
+                              share_presets=self.share_presets.isChecked(),
                               project_salt=self.project_group_key.hex(), scrollback=self.scrollback.isChecked(),
                               follow=self.follow.isChecked(), follow_ssh=self.follow_ssh.isChecked())
 
@@ -3178,6 +3293,7 @@ class Pairing(QDialog):
             else:
                 self.missing_session = False
                 frame["session"] = self.session_id(self.selected)
+                frame["presetAccess"] = allowed and self.share_presets.isChecked()
                 if allowed and (program := phone_input_program(term)):
                     frame["inputProgram"] = program
             frame["target"] = self.selected
@@ -3209,7 +3325,7 @@ class Pairing(QDialog):
             if (self.last and (waiting_ack or now - self.last_frame_at < interval)
                     and all(frame.get(k) == self.last.get(k) for k in (
                         "target", "session", "inputProgram", "waiting", "control", "paused", "temporaryReadOnly", "images",
-                        "inputState", "inputRevision", "returnTicket", "shareDeadline", "projects", "windows", "backgroundSessions", "scrollback"))):
+                        "inputState", "inputRevision", "returnTicket", "shareDeadline", "projects", "windows", "backgroundSessions", "scrollback", "presetAccess"))):
                 self.deferred = True
                 return
         # Only render terminal cells when we can actually send this frame.

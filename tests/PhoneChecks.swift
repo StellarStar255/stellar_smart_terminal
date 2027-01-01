@@ -35,6 +35,27 @@ extension Link {
             stage("restore controls \(i)")
             await wait { self.control && !self.missingSession && !self.switching && !self.waitingForTerminal }
             precondition(panes.first { $0.id == target }?.windowID == second.id)
+            stage("project commands \(i)")
+            await wait { self.presetAccess == true }
+            fetchPresets()
+            await wait { self.presetCatalog?.origin == self.menuContext && self.presetCatalog != nil }
+            let catalog = presetCatalog!
+            precondition(catalog.project == "Gallery" && catalog.items.map(\.scope) == ["project", "global"])
+            if i == 0 {
+                let first = catalog.items[0]
+                precondition(first.text == "echo line\necho curve")
+                precondition(runPreset(first))
+                await wait { !self.sending }
+                precondition(error.isEmpty)
+                fetchPresets()
+                await wait { self.presetCatalog?.items.first?.text == "echo circle" }
+                precondition(!runPreset(first))
+            } else {
+                precondition(catalog.items.first?.text == "echo circle")
+            }
+            fetchPresets()
+            await wait { self.presetRequest == nil }
+            precondition(presetCatalog?.items.count == 2)
         }
         stage("PASS")
     }
