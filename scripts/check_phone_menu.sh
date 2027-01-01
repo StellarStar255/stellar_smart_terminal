@@ -87,6 +87,11 @@ sed -i '' '/viewport.top = frame.minY/a\
         if ProcessInfo.processInfo.arguments.contains("-EdgeReader") { viewport.peakY = max(viewport.peakY, frame.minY); regions.surface?.output.accessibilityIdentifier = "peakY_\\(Int(viewport.peakY))" }\
         if ProcessInfo.processInfo.arguments.contains("-ScrollReader") { regions.surface?.output.accessibilityIdentifier = "readerY_\\(Int(frame.minY))" }
 ' TerminalPhone/TerminalReader.swift
+# Model a narrow multitasking window and acknowledge pane picks in the socketless iPad fixture.
+sed -i '' 's/WindowGroup { Console() }/WindowGroup { Console().frame(width: ProcessInfo.processInfo.arguments.contains("-NarrowPad") ? 600 : nil) }/' TerminalPhone/TerminalPhone.swift
+sed -i '' '/func choose(_ pane: Pane, locateOnDesktop: Bool = false) {/a\
+        if ProcessInfo.processInfo.arguments.contains("-PadSidebar") { target = pane.id; return }
+' TerminalPhone/Link.swift
 # Stand in for a full-screen application with no local scroll range.
 sed -i '' '/func dragWheel(up: Bool) {/a\
         if ProcessInfo.processInfo.arguments.contains("-ShortReader") { remoteScrolling = true; screen = up ? "Earlier orchard" : "Latest orchard"; return }

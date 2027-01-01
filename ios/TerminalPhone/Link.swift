@@ -1538,6 +1538,21 @@ final class Link: ObservableObject {
     private var drafts: [DraftKey: String] = [:]
     private var requested: String?
     private var commandStarted: ContinuousClock.Instant?
+    var compactSelectedName: String {
+        guard !waitingForTerminal, let pane = panes.first(where: { $0.id == target }) else { return selectedName }
+        let siblings = panes.filter { $0.windowID == pane.windowID }
+        let name: String
+        if siblings.count > 1 {
+            let titles = PaneTitles(siblings, aliases: aliases)
+            name = titles.windowRows[pane.id] ?? titles.picker[pane.id] ?? pane.listParts.short
+        } else {
+            name = aliases[pane.session] ?? pane.listParts.short
+        }
+        let project = pane.project.isEmpty ? pane.window : pane.project
+        if project.isEmpty || name == project || name.hasPrefix(project + " · ") { return name }
+        return project + " · " + name
+    }
+
     var selectedName: String {
         if waitingForTerminal { return panes.isEmpty ? "等待终端启动" : "选择共享终端" }
         guard let pane = panes.first(where: { $0.id == target }) else { return "当前终端" }

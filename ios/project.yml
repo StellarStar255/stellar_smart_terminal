@@ -12,7 +12,7 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         PRODUCT_BUNDLE_IDENTIFIER: dev.stellar.smartterminal.phone
         SWIFT_VERSION: 5.0
-        TARGETED_DEVICE_FAMILY: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_FILE: Discovery.plist
         INFOPLIST_KEY_CFBundleDisplayName: Stellar Terminal

@@ -427,6 +427,84 @@ final class MenuTests: XCTestCase {
         stable(item("分段阅读", in: app), samples: 4)
     }
 
+    func testPadSidebar() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = launch(["-ProjectPicker", "-WindowLayout", "-WindowCard", "-PadSidebar", "-phone.grouping", "window"])
+        let heading = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Concert,")).firstMatch
+        let shell = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Shell #2")).firstMatch
+        let toggle = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "侧栏")).firstMatch
+        XCTAssertTrue(shell.waitForExistence(timeout: 5))
+        XCTAssertTrue(shell.label.contains("新输出"))
+        XCTAssertLessThan(shell.frame.maxX, 270)
+        XCTAssertFalse(app.buttons["完成"].exists)
+        XCTAssertTrue(app.searchFields.firstMatch.exists)
+        XCTAssertLessThan(app.buttons["Esc"].firstMatch.frame.width, 90)
+        heading.tap()
+        XCTAssertTrue(shell.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(heading.label.contains("新输出"))
+        heading.tap()
+        shell.tap()
+        XCTAssertTrue(shell.isSelected)
+        XCTAssertTrue(toggle.label.contains("Shell #2"))
+        toggle.tap()
+        XCTAssertTrue(shell.waitForNonExistence(timeout: 3))
+        toggle.tap()
+        XCTAssertTrue(shell.waitForExistence(timeout: 3))
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(shell.waitForNonExistence(timeout: 4))
+        toggle.tap()
+        XCTAssertTrue(shell.waitForExistence(timeout: 3))
+        app.buttons["在此窗口新建终端"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["启动 Codex"].firstMatch.waitForExistence(timeout: 3))
+    }
+
+    func testPadSearchAndActions() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = launch(["-ProjectPicker", "-WindowLayout", "-PadSidebar", "-phone.grouping", "window"])
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 4))
+        search.tap()
+        search.typeText("Orchard")
+        let orchard = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Orchard")).firstMatch
+        XCTAssertTrue(orchard.waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["在此窗口新建终端"].firstMatch.exists)
+        orchard.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(orchard.isSelected)
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Orchard · Atlas")).firstMatch.exists)
+        app.buttons["更多操作"].firstMatch.tap()
+        XCTAssertTrue(item("收藏置顶", in: app).waitForExistence(timeout: 3))
+    }
+
+    func testPadProjectPicker() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = launch(["-ProjectPicker"])
+        let add = app.buttons["pane.newTerminal"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 4))
+        add.tap()
+        let project = app.buttons["launch.project.studio"].firstMatch
+        XCTAssertTrue(project.waitForExistence(timeout: 4))
+        project.tap()
+        XCTAssertTrue(app.buttons["启动 Codex"].firstMatch.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["新建终端"].firstMatch.exists)
+    }
+
+    func testNarrowPad() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        let app = launch(["-NarrowPad", "-WindowLayout", "-phone.grouping", "window"])
+        XCTAssertFalse(app.searchFields.firstMatch.exists)
+        let title = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Garden")).firstMatch
+        XCTAssertFalse(title.label.contains("proxy"))
+        title.tap()
+        XCTAssertTrue(app.buttons["完成"].firstMatch.waitForExistence(timeout: 4))
+    }
+
     func testWindowCard() {
         let app = launch(["-ProjectPicker", "-WindowLayout", "-WindowCard", "-phone.grouping", "window"])
         app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Concert")).firstMatch.tap()

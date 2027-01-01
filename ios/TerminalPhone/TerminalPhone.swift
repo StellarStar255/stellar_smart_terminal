@@ -491,6 +491,38 @@ struct Console: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var paneSwitchTaps = 0
     @State private var choosingPane = false
+    private enum SidebarLayout {
+        case compact, portrait, wide
+        init(_ size: CGSize) {
+            if size.width < 760 { self = .compact }
+            else if size.width >= 940 && size.width > size.height { self = .wide }
+            else { self = .portrait }
+        }
+    }
+    @State private var sidebarLayout = SidebarLayout.compact
+    @AppStorage("pad.showSidebar") private var wideSidebar = true
+    @State private var portraitSidebar = false
+    @State private var searchingSidebar = false
+    private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+    private var docked: Bool {
+        sidebarLayout == .wide ? wideSidebar : sidebarLayout == .portrait && portraitSidebar
+    }
+
+    private func showPanes() {
+        switch sidebarLayout {
+        case .compact: choosingPane = true
+        case .portrait: portraitSidebar = true
+        case .wide: wideSidebar = true
+        }
+    }
+
+    private func hideSidebar() {
+        if sidebarLayout == .wide { wideSidebar = false } else { portraitSidebar = false }
+        searchingSidebar = false
+        paneQuery = ""
+        filter = .all
+        link.clearProjectFilter()
+    }
     @State private var paneHeight: PresentationDetent = .large
     @State private var paneOptions: (pane: Pane, state: PaneMenuState, title: String)?
     @State private var renamePane: (pane: Pane, origin: Link.MenuContext)?
@@ -548,6 +580,7 @@ struct Console: View {
 
     private var busy: Bool { link.inputSuspended || link.sending || link.switching || voice.active || photoStudio != nil || composing }
     private var terminalTitle: String {
+        if isPad { return link.compactSelectedName }
         let parts = link.selectedName.components(separatedBy: " · ")
         guard parts.count == 3 else { return link.selectedName }
         let suffix = " - Smart Terminal"
@@ -894,6 +927,15 @@ struct Console: View {
             .disabled(busy).accessibilityHint("轻点进入，长按预览，松开返回")
     }
 
+    @ViewBuilder private var unreadMark: some View {
+        if docked {
+            Circle().fill(.yellow).frame(width: 8, height: 8)
+                .accessibilityElement().accessibilityLabel("新输出")
+        } else {
+            Text("新输出").foregroundStyle(Color.yellow)
+        }
+    }
+
     private func paneRow(_ pane: Pane, titles: Link.PaneTitles, group: String = "", recent: Bool = false, single: Bool = false, child: Bool = false) -> some View {
         let selected = pane.id == link.target && !link.missingSession
         let state = paneMenuState(pane)
@@ -907,9 +949,7 @@ struct Console: View {
             : titles.row(pane, projectFirst: projectFirst, group: group, window: window, single: single)
         let expanded = typeSize.isAccessibilitySize
         let status = HStack(spacing: 5) {
-            if pane.unread {
-                Text("新输出").foregroundStyle(Color.yellow)
-            }
+            if pane.unread { unreadMark }
             if let activity {
                 Text(activity).foregroundStyle(signal.map { Color(uiColor: $0.color) } ?? Ink.muted)
             }
@@ -918,16 +958,17 @@ struct Console: View {
             peekButton(pane) {
                 guard link.acceptsPane(pane, from: state.origin) else { return }
                 choosingPane = false
+                if docked { searchingSidebar = false }
                 link.choose(pane)
             } label: {
-                HStack(spacing: 12) {
+                HStack(spacing: docked ? 6 : 12) {
                     Image(systemName: selected ? "checkmark.circle.fill" : recent ? "clock" : pinned ? "star.fill" : "terminal")
                         .font(.body).frame(width: 24)
                         .foregroundStyle(selected ? Ink.live : pinned ? Ink.amber : Ink.muted)
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
                             Text(row.title)
-                                .font(child ? .body : .body.weight(.medium)).foregroundStyle(.primary)
+                                .font(docked ? .subheadline.weight(selected ? .semibold : .regular) : (child ? .body : .body.weight(.medium))).foregroundStyle(.primary)
                                 .lineLimit(expanded ? nil : (projectFirst ? 2 : 1)).truncationMode(.middle)
                             if row.subtitle.isEmpty && !expanded {
                                 Spacer(minLength: 0)
@@ -936,7 +977,7 @@ struct Console: View {
                         }
                         if !row.subtitle.isEmpty {
                             HStack(spacing: 6) {
-                                Text(row.subtitle).font(.subheadline).foregroundStyle(.secondary)
+                                Text(row.subtitle).font(docked ? .caption : .subheadline).foregroundStyle(.secondary)
                                     .lineLimit(expanded ? nil : 1).truncationMode(.middle)
                                 if !expanded {
                                     Spacer(minLength: 0)
@@ -963,7 +1004,10 @@ struct Console: View {
                     .frame(width: 44, height: 44).contentShape(Rectangle())
             }.buttonStyle(.borderless).accessibilityLabel("更多操作")
         }
-        .listRowInsets(EdgeInsets(top: child ? 2 : 8, leading: child ? 30 : 16, bottom: child ? 2 : 8, trailing: 6))
+        .listRowBackground(docked && selected ? Ink.amber.opacity(0.16) : nil)
+        .listRowInsets(docked
+            ? EdgeInsets(top: 3, leading: child ? 24 : 10, bottom: 3, trailing: 2)
+            : EdgeInsets(top: child ? 2 : 8, leading: child ? 30 : 16, bottom: child ? 2 : 8, trailing: 6))
     }
 
     @ViewBuilder
@@ -974,15 +1018,15 @@ struct Console: View {
         let card = grouping == "window" && titles.isMultiWindow(group.id)
         let heading = HStack {
             Button { link.toggleGroup(group.id, mode: grouping) } label: {
-                HStack(spacing: card ? 12 : 8) {
+                HStack(spacing: docked ? 5 : (card ? 12 : 8)) {
                     Image(systemName: folded ? "chevron.right" : "chevron.down")
                         .font(.caption.bold()).frame(width: card ? 24 : 14).foregroundStyle(.secondary)
                     Text(group.title)
-                        .font(card ? .body.weight(.semibold) : .subheadline.weight(.semibold))
+                        .font(card && !docked ? .body.weight(.semibold) : .subheadline.weight(.semibold))
                         .lineLimit(card ? (typeSize.isAccessibilitySize ? nil : 2) : 1).truncationMode(.middle)
                     Spacer(minLength: 0)
                     if card && folded && group.panes.contains(where: { $0.unread }) {
-                        Text("新输出").font(.caption).foregroundStyle(Color.yellow).fixedSize()
+                        unreadMark.font(.caption).fixedSize()
                     }
                     Text(String(group.panes.count)).font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary).padding(.horizontal, 8).padding(.vertical, 3)
@@ -1006,7 +1050,7 @@ struct Console: View {
         if card {
             heading
                 .frame(minHeight: 44)
-                .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 6))
+                .listRowInsets(EdgeInsets(top: 2, leading: docked ? 10 : 16, bottom: 2, trailing: docked ? 2 : 6))
             if !folded {
                 ForEach(group.panes) { pane in
                     paneRow(pane, titles: titles, child: true)
@@ -1148,12 +1192,11 @@ struct Console: View {
             }
             backgroundSection
             if !link.readOnly && !link.projects.isEmpty {
-                NavigationLink {
-                    projectChooser
-                } label: {
-                    Label("新建终端", systemImage: "plus").foregroundStyle(Ink.amber)
-                }
-                .accessibilityIdentifier("pane.newTerminal")
+                let label = Label("新建终端", systemImage: "plus").foregroundStyle(Ink.amber)
+                Group {
+                    if docked { Button { creating = true } label: { label } }
+                    else { NavigationLink { projectChooser } label: { label } }
+                }.accessibilityIdentifier("pane.newTerminal")
             }
             if filter == .all && link.projectFilter == nil && paneQuery.isEmpty && !link.recentPanes.isEmpty {
                 Section("最近使用") {
@@ -1249,9 +1292,19 @@ struct Console: View {
     private var sharedItems: some View {
         let titles = link.paneTitles
         return NavigationStack {
-            paneList(titles)
-            .safeAreaInset(edge: .bottom, spacing: 0) { menuWarning }
-            .searchable(text: $paneQuery, prompt: "搜索终端、项目或已看过的输出")
+            Group {
+                if docked {
+                    paneList(titles).listStyle(.plain)
+                        .searchable(text: $paneQuery, isPresented: $searchingSidebar,
+                                    placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索终端或输出")
+                        .onChange(of: searchingSidebar) { _, active in if active { typing = false } }
+                        .onDisappear { searchingSidebar = false }
+                } else {
+                    paneList(titles)
+                        .safeAreaInset(edge: .bottom, spacing: 0) { menuWarning }
+                        .searchable(text: $paneQuery, prompt: "搜索终端、项目或已看过的输出")
+                }
+            }
             .sheet(item: $link.backgroundPreview) { _ in backgroundPreviewSheet }
             .confirmationDialog(windowChoice?.window.title ?? "", isPresented: Binding(
                 get: { windowChoice != nil }, set: { if !$0 { windowChoice = nil } }
@@ -1313,9 +1366,9 @@ struct Console: View {
                         }
                     }
                 }
-                ToolbarItem(placement: .confirmationAction) { Button("完成") { choosingPane = false } }
+                if !docked { ToolbarItem(placement: .confirmationAction) { Button("完成") { choosingPane = false } } }
             }
-        }.overlay { PeekCard(link: link) }.presentationDetents([.medium, .large], selection: $paneHeight)
+        }.overlay { if !docked { PeekCard(link: link) } }
     }
 
     private var routeMetrics: some View {
@@ -1833,12 +1886,16 @@ struct Console: View {
                 // The search field can cover the second row in a half-height sheet.
                 // Choose once on open so live pane updates never resize the sheet.
                 paneHeight = link.panes.count > 1 || !link.sharedWindows.isEmpty || !link.projects.isEmpty || typeSize.isAccessibilitySize ? .large : .medium
-                choosingPane = true
+                if docked { hideSidebar() } else { showPanes() }
             } label: {
+                if sidebarLayout != .compact {
+                    Image(systemName: "sidebar.left").frame(width: 44, height: 44)
+                        .accessibilityLabel(docked ? "隐藏侧栏" : "显示侧栏")
+                }
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
                         Text(terminalTitle).font(.headline).lineLimit(1).truncationMode(.middle)
-                        if link.panes.count > 1 || !link.sharedWindows.isEmpty || !link.projects.isEmpty {
+                        if sidebarLayout == .compact && (link.panes.count > 1 || !link.sharedWindows.isEmpty || !link.projects.isEmpty) {
                             Image(systemName: "chevron.up.chevron.down").font(.caption2.bold())
                         }
                     }
@@ -2233,7 +2290,7 @@ struct Console: View {
                 }
                 if !link.panes.isEmpty || !link.sharedWindows.isEmpty {
                     Button("选择共享终端", systemImage: "rectangle.split.2x1") {
-                        choosingPane = true
+                        showPanes()
                     }.disabled(busy)
                 } else if link.readOnly { Text("本机只读，等待电脑启动终端") } else if link.projects.isEmpty {
                     Text("请在电脑上启动当前终端，或允许从手机新建终端并选择项目目录。")
@@ -2379,8 +2436,8 @@ struct Console: View {
                         ReplyBar(link: link) { editingDraft = true; draftFocused = true }.disabled(busy)
                     }
                     keys.disabled(link.inputBlocked || link.frozen != nil)
-                        .frame(maxWidth: hand == "none" ? .infinity : 286)
-                        .frame(maxWidth: .infinity, alignment: hand == "left" ? .leading : .trailing)
+                        .frame(maxWidth: hand == "none" ? (isPad ? 620 : .infinity) : 286)
+                        .frame(maxWidth: .infinity, alignment: hand == "none" && isPad ? .center : (hand == "left" ? .leading : .trailing))
                 }
             } else {
                 Label(readOnlyHint, systemImage: "lock")
@@ -2401,11 +2458,18 @@ struct Console: View {
                         .labelStyle(.iconOnly).buttonStyle(.borderedProminent).padding(8)
                 }
             } else if let screen = link.screen {
-                ConsoleLayer { terminal(screen) }
-                    // System overlays can end editing before the keyboard inset clears.
-                    // Only reserve keyboard space while a console editor has focus.
-                    .ignoresSafeArea(.keyboard, edges: typing || draftFocused ? [] : .bottom)
-                    .overlay { if !choosingPane { PeekCard(link: link) } }
+                HStack(spacing: 0) {
+                    if docked {
+                        ConsoleLayer { sharedItems }.frame(width: 260)
+                        Divider()
+                    }
+                    ConsoleLayer { terminal(screen) }
+                        .frame(maxWidth: .infinity)
+                        // System overlays can end editing before the keyboard inset clears.
+                        .ignoresSafeArea(.keyboard, edges: typing || draftFocused ? [] : .bottom)
+                }
+                // Keep the list above the search keyboard without shrinking the terminal reader.
+                .overlay { if !choosingPane { PeekCard(link: link) } }
             } else if let preview = link.reconnectPreview {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
@@ -2462,10 +2526,12 @@ struct Console: View {
         }) { attention }
         .sheet(isPresented: $choosingComputer, onDismiss: {
             if let pin = attentionPin { openAttention(pin) }
-            else if link.projectFilter != nil { choosingPane = true }
+            else if link.projectFilter != nil { showPanes() }
         }) { computerPicker }
         .sheet(isPresented: $showingIncidents) { incidentLog }
-        .sheet(isPresented: $choosingPane, onDismiss: { paneQuery = ""; filter = .all; link.clearProjectFilter() }) { sharedItems }
+        .sheet(isPresented: $choosingPane, onDismiss: {
+            if !docked { paneQuery = ""; filter = .all; link.clearProjectFilter() }
+        }) { sharedItems.presentationDetents([.medium, .large], selection: $paneHeight) }
         .sheet(isPresented: $showingCommands) {
             CommandBox(link: link) { editingDraft = true; draftFocused = true }
         }
@@ -2592,6 +2658,14 @@ struct Console: View {
 
     var body: some View {
         consoleWithPhotos
+        .background {
+            if isPad {
+                Color.clear.onGeometryChange(for: SidebarLayout.self) { SidebarLayout($0.size) } action: { layout in
+                    sidebarLayout = layout
+                    if docked { choosingPane = false }
+                }.ignoresSafeArea(.keyboard)
+            }
+        }
         .task(id: activeDestination) {
             guard link.composerDestination != nil else { highlightTarget = false; return }
             highlightTarget = true
@@ -2634,10 +2708,10 @@ struct Console: View {
             if !enabled { changingInput = nil; interruptOrigin = nil; endEditing(); clearInputTools() }
         }
         .onChange(of: link.projectFilter) { _, item in
-            if item != nil && !choosingComputer && link.screen != nil { choosingPane = true }
+            if item != nil && !choosingComputer && link.screen != nil { showPanes() }
         }
         .onChange(of: link.waitingForTerminal && !link.panes.isEmpty) { _, needsSelection in
-            if needsSelection && attentionPin == nil && !showingAttention { choosingPane = true }
+            if needsSelection && attentionPin == nil && !showingAttention { showPanes() }
         }
         .onChange(of: link.activePin) { _, pin in
             if pin != attentionPin && !choosingComputer { attentionPin = nil }
@@ -2653,7 +2727,9 @@ struct Console: View {
             } else if let pin = link.activePin, lastOverview != pin {
                 attentionPin = nil
                 lastOverview = pin
-                choosingPane = link.projectFilter != nil || (!link.restoredPane && (link.panes.count > 1 || !link.sharedWindows.isEmpty || !link.projects.isEmpty || link.computers.count > 1))
+                if link.projectFilter != nil || (!isPad && !link.restoredPane && (link.panes.count > 1 || !link.sharedWindows.isEmpty || !link.projects.isEmpty || link.computers.count > 1)) {
+                    showPanes()
+                }
             }
         }
         .privacySensitive()
