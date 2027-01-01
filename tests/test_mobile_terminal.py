@@ -4127,7 +4127,10 @@ def test_project_presets_follow_live_permissions_and_session(share, monkeypatch,
         return next(f for f in frames[start:] if field in f)
 
     assert "items" not in request(presetList="a")
-    dialog.share_presets.setChecked(True)
+    dialog.pages.setCurrentIndex(1)
+    wait_for(dialog.share_presets.isVisible)
+    assert dialog.share_presets.isEnabled() and not dialog.share_presets.isChecked()
+    QTest.keyClick(dialog.share_presets, Qt.Key.Key_Space)
     wait_for(lambda: frames[-1].get("presetAccess"))
     assert "items" not in frames[-1]
     listing = request(presetList="b")
@@ -4153,6 +4156,8 @@ def test_project_presets_follow_live_permissions_and_session(share, monkeypatch,
     term.get_cwd = lambda: str(tmp_path)
     assert not request(runPreset=token)["accepted"]
     term.get_cwd = lambda: owner._window_cwd
+    owner._window_cwd = str(tmp_path / "Other" / "Garden")
+    assert not request(runPreset=token)["accepted"]
     owner.local_presets[0]["commands"][0] = "echo tree"
     assert not request(runPreset=token)["accepted"]
     token = request(presetList="c")["items"][0]["id"]
@@ -4212,3 +4217,26 @@ def test_phone_preset_real_shell_in_project(share, tmp_path, monkeypatch):
         phone.abort()
     finally:
         backend.stop()
+
+
+def test_phone_preset_preview_without_foreground_support(share, tmp_path):
+    dialog, writes = share
+    owner, term, _ = dialog.targets[dialog.primary]
+    owner._window_cwd = str(tmp_path)
+    owner.local_presets = [dict(name="Preview", commands=["echo preview"])]
+    # No foreground process handle, as on a ConPTY or a detached session.
+    phone, frames = connect(dialog, {"secret": dialog.secret, "v": 2})
+    wait_for(lambda: frames)
+    dialog.approve()
+    dialog.control.setChecked(True)
+    dialog.share_presets.setChecked(True)
+    wait_for(lambda: frames[-1].get("presetAccess"))
+    origin = dict(target=dialog.selected, session=dialog.session_id(dialog.selected))
+    phone.sendTextMessage(json.dumps(dict(origin, presetList="preview")))
+    wait_for(lambda: any("items" in f for f in frames))
+    catalog = next(f for f in frames if "items" in f)
+    assert catalog["blocker"] and catalog["items"][0]["text"] == "echo preview"
+    phone.sendTextMessage(json.dumps(dict(origin, runPreset=catalog["items"][0]["id"])))
+    wait_for(lambda: any(f.get("accepted") is False for f in frames))
+    assert not writes
+    phone.abort()

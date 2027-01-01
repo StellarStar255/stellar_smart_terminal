@@ -12,7 +12,7 @@
 
 **macOS 版已通过 Apple 公证。** 适用于 Apple 芯片 Mac 的应用已使用 Developer ID 证书签名。
 
-[v1.36.76 更新说明](docs/releases/v1.36.76.md) — 修复从手机启动 Codex 时 macOS 和 Linux 找不到常用安装目录中 Node.js 的问题。更新前可分组查看哪些终端将结束、重连或留在后台。
+[v1.36.77 更新说明](docs/releases/v1.36.77.md) — iPhone 和 iPad 可按授权读取电脑端项目与全局快捷命令，iPad 新增终端侧栏。减少终端缩放和手机画面刷新时的重复计算。
 
 ## 终端界面预览
 

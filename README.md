@@ -12,7 +12,7 @@ Keep several terminal tabs in one window, split the terminal into panes, or open
 
 **Signed and notarized for macOS.** The Apple Silicon app is signed with a Developer ID certificate and notarized by Apple.
 
-[v1.36.76 release notes](docs/releases/v1.36.76.md) — Phone launches of Codex now find Node.js in common installation folders on macOS and Linux. The update dialog groups terminals by what happens to them during the update.
+[v1.36.77 release notes](docs/releases/v1.36.77.md) — Share project and global quick commands with your iPhone or iPad. Switch terminals from the iPad sidebar. Terminal resizing and mobile screen updates do less work.
 
 ## Terminal overview
 
