@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import tempfile
 import json
+import re
 import secrets
 import sys
 import time
@@ -386,6 +387,34 @@ def phone_input_program(term):
     return None
 
 
+def codex_profile(preset):
+    """Recognize desktop launch recipes, never evaluate shell text or load project files."""
+    lines = preset.get("commands") if isinstance(preset, dict) else None
+    if (not isinstance(lines, list) or not lines or len(lines) > 4
+            or not all(isinstance(x, str) and len(x) <= 256 and x.isascii()
+                       and "\n" not in x and "\r" not in x for x in lines)):
+        return
+    steps = [line.strip() for line in lines]
+    if steps[0] in ("zsh", "bash", "sh"):
+        steps.pop(0)
+    if not steps:
+        return
+    args = steps.pop().split()
+    full = args == ["codex", "--sandbox", "danger-full-access", "--ask-for-approval", "on-request"]
+    if not full and args != ["codex"]:
+        return
+    env = {}
+    for step in steps:
+        match = re.fullmatch(r"export (https?_proxy)=(http://(?:127\.0\.0\.1|localhost):([1-9][0-9]{0,4})/?)", step)
+        if not match or int(match[3]) > 65535 or match[1] in env or os.name != "posix":
+            return
+        env[match[1]] = match[2]
+    if env and (len(env) != 2 or env["http_proxy"] != env["https_proxy"]):
+        return
+    if full or env:
+        return env, args[1:]
+
+
 def preset_shell_directory(backend):
     # A nested shell may be in a different directory. Never authorize an execution
     # using the parent shell's path or a cached cwd after a failed lookup.
@@ -478,6 +507,13 @@ class Pairing(QDialog):
         self.background_button = QPushButton(label("授权管理后台终端…", "Grant background access…"))
         self.background_button.clicked.connect(self.grant_background)
         self.launch = QCheckBox(label("允许从手机新建终端或启动 Codex", "Allow new terminals and Codex from phone"))
+        self.codex_profiles = QCheckBox(label("允许使用电脑端 Codex 启动预设", "Allow desktop Codex launch presets"))
+        self.codex_full = QCheckBox(label("允许完全访问预设（可访问电脑文件和网络）",
+                                        "Allow full access presets (computer files and network)"))
+        self.codex_profiles.hide()
+        self.codex_full.hide()
+        self.codex_profiles.toggled.connect(self.codex_profiles_changed)
+        self.codex_full.toggled.connect(self.refresh_if_active)
         self.launch.setEnabled(False)
         self.launch.toggled.connect(self.launch_changed)
         self.project_picker = QPushButton(label("添加可启动的项目目录…", "Add project folder…"))
@@ -641,7 +677,7 @@ class Pairing(QDialog):
         except (OSError, ValueError, KeyError, TypeError):
             pass
         self.host.textActivated.connect(self.remember_address)
-        access_options = (self.multiple, self.control, self.launch, self.follow, self.follow_ssh,
+        access_options = (self.multiple, self.control, self.launch, self.codex_profiles, self.codex_full, self.follow, self.follow_ssh,
                           self.scrollback, self.share_presets, self.same_project, self.window_list)
         for option in access_options:
             option.toggled.connect(self.save_settings)
@@ -727,7 +763,7 @@ class Pairing(QDialog):
         self.update_startup_note()
         connection.addStretch()
         permissions = page(label("共享与权限", "Permissions"))
-        for widget in (self.target_label, self.multiple, self.same_project, self.window_list, self.follow, self.follow_ssh, self.scrollback, self.control, self.share_presets, self.launch, self.project_names, self.background_button):
+        for widget in (self.target_label, self.multiple, self.same_project, self.window_list, self.follow, self.follow_ssh, self.scrollback, self.control, self.share_presets, self.launch, self.codex_profiles, self.codex_full, self.project_names, self.background_button):
             permissions.addWidget(widget)
         folders = QHBoxLayout()
         folders.addWidget(self.project_picker)
@@ -903,6 +939,8 @@ class Pairing(QDialog):
         self.control.setChecked(saved.get("control") is True)
         self.share_presets.setChecked(self.control.isChecked() and record.get("share_presets") is True)
         self.launch.setChecked(self.control.isChecked() and saved.get("launch") is True)
+        self.codex_profiles.setChecked(self.launch.isChecked() and record.get("codex_profiles") is True)
+        self.codex_full.setChecked(self.codex_profiles.isChecked() and record.get("codex_full") is True)
         if self.saved_projects is not None and folders != list(map(str, self.saved_projects)):
             self.save_settings()
 
@@ -919,6 +957,7 @@ class Pairing(QDialog):
             updated = {"name": name, "settings": options, "duration": self.duration.currentData(), "autostart": self.autostart.isChecked(),
                        "same_project": self.same_project.isChecked(), "window_list": self.window_list.isChecked(),
                        "share_presets": self.share_presets.isChecked(),
+                       "codex_profiles": self.codex_profiles.isChecked(), "codex_full": self.codex_full.isChecked(),
                        "scrollback": self.scrollback.isChecked(), "follow": self.follow.isChecked(), "follow_ssh": self.follow_ssh.isChecked()}
             if self.saved_projects is not None:
                 updated["projects"] = list(map(str, self.saved_projects))
@@ -1120,7 +1159,16 @@ class Pairing(QDialog):
             self.share_presets.setChecked(False)
             self.launch.setChecked(False)
 
+    def codex_profiles_changed(self, enabled):
+        self.codex_full.setVisible(enabled)
+        if not enabled:
+            self.codex_full.setChecked(False)
+        self.refresh_if_active()
+
     def launch_changed(self, enabled):
+        self.codex_profiles.setVisible(enabled)
+        if not enabled:
+            self.codex_profiles.setChecked(False)
         self.background_grants.clear()
         self.projects.clear()
         self.project_picker.setVisible(enabled)
@@ -1492,13 +1540,35 @@ class Pairing(QDialog):
                 self.read_background(finish, perform)
         self.read_background(dispatch, check)
 
+    def codex_options(self):
+        options = {}
+        if not self.launch.isChecked() or not self.codex_profiles.isChecked():
+            return options
+        for preset in getattr(self.parent(), "presets", ()):
+            parsed = codex_profile(preset)
+            if not parsed:
+                continue
+            env, flags = parsed
+            if flags and not self.codex_full.isChecked():
+                continue
+            token = hashlib.blake2s(json.dumps(parsed, sort_keys=True).encode(),
+                                    key=self.project_group_key, digest_size=16).hexdigest()
+            port = env["http_proxy"].rstrip("/").split(":")[-1] if env else ""
+            options[token] = (dict(id=token, port=port, full=bool(flags)), env, flags)
+            if len(options) == 32:
+                break
+        return options
+
     def start_tab(self, socket, message):
         from dialogs import get_terminal_shell
         from local_ai_cli import executable, interactive_command
         key, kind, project = (message.get(k) for k in ("target", "launch", "project"))
         if (not self.modern or not self.permits_launch(socket, key)
                 or not isinstance(project, str) or project not in self.projects
-                or set(message) - {"launch", "target", "project", "window"} or kind not in ("shell", "codex")
+                or set(message) - {"launch", "target", "project", "window", "codexProfile", "confirmFull"}
+                or ("confirmFull" in message and "codexProfile" not in message)
+                or ("codexProfile" in message and (kind != "codex" or not isinstance(message["codexProfile"], str)))
+                or kind not in ("shell", "codex")
                 or self.pending_launch or self.image_job):
             socket.sendTextMessage('{"accepted":false}')
             return
@@ -1530,16 +1600,27 @@ class Pairing(QDialog):
                 return
             if sys.platform == "win32" and binary.lower().endswith((".cmd", ".bat")):
                 command = [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", binary]
+            if "codexProfile" in message:
+                option = self.codex_options().get(message["codexProfile"])
+                if not option or message.get("confirmFull", False) is not option[0]["full"]:
+                    socket.sendTextMessage(json.dumps({"accepted": False, "reason": "Codex 预设或授权已变化，请重新选择并确认"}))
+                    return
+                _, env, flags = option
+                if env:
+                    command = ["/usr/bin/env", *(f"{k}={v}" for k, v in env.items()), *command]
+                command.extend(flags)
         name = (folder.name or str(folder)) + (" · Codex" if kind == "codex" else " · Shell")
-        self.open_phone_tab(socket, key, folder, name, command, window=owner)
+        self.open_phone_tab(socket, key, folder, name, command, window=owner,
+                            profile=message.get("codexProfile", "") if kind == "codex" else None)
 
-    def open_phone_tab(self, socket, key, folder, name, command, row=None, *, window=None):
+    def open_phone_tab(self, socket, key, folder, name, command, row=None, *, window=None, profile=None):
         owner = window if window is not None else self.parent()
         previous = owner.tab_widget.currentWidget()
         focused = owner.active_terminal
         index = owner._add_new_tab(tab_name=name, tab_cwd=str(folder))
         term = owner.tab_terminals[index][0]
         term._phone_created = True
+        term._phone_codex_profile = profile
         if row:
             term.set_working_dir(str(folder))
             term.start_process([], cwd=str(folder), managed=dict(sid=row["id"], lease=row["lease"]))
@@ -1590,6 +1671,8 @@ class Pairing(QDialog):
             self.sync_watches()
             self.refresh_if_active()
             reply = {"accepted": True, "created": self.selected}
+            if getattr(term, "_phone_codex_profile", None) is not None:
+                reply["codexProfile"] = term._phone_codex_profile
             if getattr(term._backend, "existing", False):
                 reply["backgroundResult"] = "attach"
             socket.sendTextMessage(json.dumps(reply))
@@ -1889,6 +1972,8 @@ class Pairing(QDialog):
                            else label("只读", "Read only")]
             if self.launch.isChecked():
                 permissions.append(label("可新建终端", "Can launch terminals"))
+                if self.codex_full.isChecked():
+                    permissions.append(label("Codex 完全访问", "Codex full access"))
             if self.share_presets.isChecked() and self.control.isChecked():
                 permissions.append(label("快捷命令", "Presets"))
         if self.multiple.isChecked():
@@ -3138,6 +3223,7 @@ class Pairing(QDialog):
                               settings=self.settings(), duration=self.duration.currentData(),
                               window_list=self.window_list.isChecked(), same_project=self.same_project.isChecked(),
                               share_presets=self.share_presets.isChecked(),
+                              codex_profiles=self.codex_profiles.isChecked(), codex_full=self.codex_full.isChecked(),
                               project_salt=self.project_group_key.hex(), scrollback=self.scrollback.isChecked(),
                               follow=self.follow.isChecked(), follow_ssh=self.follow_ssh.isChecked())
 
@@ -3310,6 +3396,8 @@ class Pairing(QDialog):
                                                          and Path(row["cwd"]) in self.projects.values())]
             if self.window_list.isChecked() and self.multiple.isChecked():
                 frame["windows"] = self.window_rows(allowed)
+            if allowed and self.codex_profiles.isChecked():
+                frame["codexProfiles"] = [item[0] for item in self.codex_options().values()]
             frame["projects"] = ([{"id": key, "name": str(path)} for key, path in self.projects.items()]
                                  if self.launch.isChecked() and allowed else [])
         if self.modern and self.frame_ack:
@@ -3325,7 +3413,7 @@ class Pairing(QDialog):
             if (self.last and (waiting_ack or now - self.last_frame_at < interval)
                     and all(frame.get(k) == self.last.get(k) for k in (
                         "target", "session", "inputProgram", "waiting", "control", "paused", "temporaryReadOnly", "images",
-                        "inputState", "inputRevision", "returnTicket", "shareDeadline", "projects", "windows", "backgroundSessions", "scrollback", "presetAccess"))):
+                        "inputState", "inputRevision", "returnTicket", "shareDeadline", "projects", "windows", "backgroundSessions", "scrollback", "presetAccess", "codexProfiles"))):
                 self.deferred = True
                 return
         # Only render terminal cells when we can actually send this frame.

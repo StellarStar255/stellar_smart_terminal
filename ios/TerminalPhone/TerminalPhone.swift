@@ -439,6 +439,75 @@ private struct ShortcutEditor: View {
     }
 }
 
+private struct CodexDestination: Identifiable {
+    let id = UUID()
+    let project: Project
+    let window: SharedWindow?
+    let origin: Link.MenuContext
+}
+
+private struct CodexPicker: View {
+    @ObservedObject var link: Link
+    let destination: CodexDestination
+    let start: (CodexProfile?) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var selected: CodexProfile?
+    @State private var confirming = false
+
+    init(link: Link, destination: CodexDestination, start: @escaping (CodexProfile?) -> Void) {
+        self.link = link
+        self.destination = destination
+        self.start = start
+        _selected = State(initialValue: link.lastCodexProfile)
+    }
+
+    private func option(_ profile: CodexProfile?) -> some View {
+        Button { selected = profile } label: {
+            HStack {
+                Text(profile?.title ?? "默认启动（不套用预设）").foregroundStyle(.primary)
+                Spacer()
+                if selected == profile { Image(systemName: "checkmark") }
+            }
+        }
+        .accessibilityAddTraits(selected == profile ? .isSelected : [])
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    option(nil)
+                    ForEach(link.codexProfiles) { profile in option(profile) }
+                } header: {
+                    Text(destination.project.name).textCase(nil)
+                } footer: {
+                    Text("下次会选中这台电脑上最近成功启动的配置。")
+                }
+                Button("启动 Codex") {
+                    if selected?.full == true { confirming = true }
+                    else { start(selected) }
+                }
+                .disabled(selected.map { !link.codexProfiles.contains($0) } ?? false)
+                if let selected, !link.codexProfiles.contains(selected) {
+                    Text("预设或授权已变化，请重新选择。").foregroundStyle(.secondary)
+                }
+                if !link.menuWarning.isEmpty { Text(link.menuWarning).foregroundStyle(.orange) }
+            }
+            .navigationTitle("Codex 启动方式").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
+            .alert("允许 Codex 完全访问？", isPresented: $confirming) {
+                Button("取消", role: .cancel) {}
+                Button("确认启动", role: .destructive) {
+                    if let selected, selected.full { start(selected) }
+                }
+            } message: {
+                Text("Codex 可访问电脑上的文件和网络，操作范围不限于当前项目。")
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
 struct Console: View {
     private static let previousPaneSymbol = "rectangle.on.rectangle.angled.fill"
 
@@ -448,6 +517,8 @@ struct Console: View {
     @State private var creating = false
     @State private var endingBackground: (project: Project, origin: Link.MenuContext)?
     @State private var backgroundChoice: (project: Project, origin: Link.MenuContext)?
+    @State private var projectCodex: CodexDestination?
+    @State private var windowCodex: CodexDestination?
     @State private var launchChoice: (project: Project, origin: Link.MenuContext)?
     @State private var scanning = false
     @State private var renamingComputer: Invite?
@@ -1143,6 +1214,17 @@ struct Console: View {
         }
     }
 
+    private func codexPicker(_ destination: CodexDestination) -> some View {
+        CodexPicker(link: link, destination: destination) { profile in
+            guard link.acceptsMenu(destination.origin, allowed: launchBlocker == nil && link.projects.contains(destination.project)),
+                  link.create("codex", project: destination.project.id, window: destination.window, profile: profile) else { return }
+            projectCodex = nil
+            windowCodex = nil
+            creating = false
+            choosingPane = false
+        }
+    }
+
     private func startInWindow(_ kind: String, _ window: SharedWindow, _ origin: Link.MenuContext) {
         guard link.acceptsMenu(origin, allowed: launchBlocker == nil && link.sharedWindows.contains(window)),
               link.create(kind, project: window.project, window: window) else { return }
@@ -1283,6 +1365,7 @@ struct Console: View {
         }
         .navigationTitle("选择项目").navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .bottom) { menuWarning }
+        .sheet(item: $projectCodex) { codexPicker($0) }
         .confirmationDialog(launchChoice?.project.name ?? "", isPresented: Binding(
             get: { launchChoice != nil }, set: { if !$0 { launchChoice = nil } }
         ), titleVisibility: .visible, presenting: launchChoice) { choice in
@@ -1290,7 +1373,11 @@ struct Console: View {
                 launchProject("shell", project: choice.project, origin: choice.origin)
             }
             Button("启动 Codex", systemImage: "play.circle") {
-                launchProject("codex", project: choice.project, origin: choice.origin)
+                if link.codexProfiles.isEmpty {
+                    launchProject("codex", project: choice.project, origin: choice.origin)
+                } else {
+                    projectCodex = CodexDestination(project: choice.project, window: nil, origin: choice.origin)
+                }
             }
             Button("取消", role: .cancel) {}
         }
@@ -1313,6 +1400,7 @@ struct Console: View {
                 }
             }
             .sheet(item: $link.backgroundPreview) { _ in backgroundPreviewSheet }
+            .sheet(item: $windowCodex) { codexPicker($0) }
             .confirmationDialog(windowChoice?.window.title ?? "", isPresented: Binding(
                 get: { windowChoice != nil }, set: { if !$0 { windowChoice = nil } }
             ), titleVisibility: .visible, presenting: windowChoice) { choice in
@@ -1320,7 +1408,11 @@ struct Console: View {
                     startInWindow("shell", choice.window, choice.origin)
                 }
                 Button("启动 Codex", systemImage: "play.circle") {
-                    startInWindow("codex", choice.window, choice.origin)
+                    if link.codexProfiles.isEmpty {
+                        startInWindow("codex", choice.window, choice.origin)
+                    } else if let project = link.projects.first(where: { $0.id == choice.window.project }) {
+                        windowCodex = CodexDestination(project: project, window: choice.window, origin: choice.origin)
+                    }
                 }
                 Button("取消", role: .cancel) {}
             }

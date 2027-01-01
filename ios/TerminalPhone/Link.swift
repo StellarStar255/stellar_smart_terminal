@@ -151,6 +151,17 @@ struct PhoneEvent: Identifiable, Equatable {
     }
 }
 
+struct CodexProfile: Identifiable, Equatable {
+    let id: String
+    let port: String
+    let full: Bool
+
+    var title: String {
+        let proxy = port.isEmpty ? "默认网络" : "代理 " + port
+        return proxy + (full ? " · 完全访问" : " · 默认权限")
+    }
+}
+
 struct Project: Identifiable, Equatable {
     let id: String
     let name: String
@@ -1009,6 +1020,29 @@ final class Link: ObservableObject {
         }
     }
     @Published var projects: [Project] = []
+    @Published private(set) var codexProfiles: [CodexProfile] = []
+
+    var lastCodexProfile: CodexProfile? {
+        guard let pin = activePin, let id = UserDefaults.standard.string(forKey: "phone.codex." + pin) else { return nil }
+        return codexProfiles.first { $0.id == id }
+    }
+
+    private func recordCodexLaunch(_ reply: [String: Any]) {
+        guard reply["accepted"] as? Bool == true, reply["created"] is String,
+              let pin = activePin, let id = reply["codexProfile"] as? String,
+              id.isEmpty || codexProfiles.contains(where: { $0.id == id }) else { return }
+        UserDefaults.standard.set(id, forKey: "phone.codex." + pin)
+    }
+
+    func updateCodexProfiles(_ rows: [[String: Any]]) {
+        let profiles = rows.compactMap { row -> CodexProfile? in
+            guard let id = row["id"] as? String, !id.isEmpty, let port = row["port"] as? String,
+                  let full = row["full"] as? Bool else { return nil }
+            return CodexProfile(id: id, port: port, full: full)
+        }
+        if profiles != codexProfiles { codexProfiles = profiles }
+    }
+
     @Published private(set) var sharedWindows: [SharedWindow] = []
 
     func updateWindows(_ rows: [[String: String]]) {
@@ -1648,7 +1682,11 @@ final class Link: ObservableObject {
         return paneTitle(pane)
     }
 
-    func create(_ kind: String, project: String, window: SharedWindow? = nil) -> Bool {
+    func create(_ kind: String, project: String, window: SharedWindow? = nil, profile: CodexProfile? = nil) -> Bool {
+        if let profile, kind != "codex" || !codexProfiles.contains(profile) {
+            warnMenu("Codex 预设或授权已变化，请重新选择")
+            return false
+        }
         let background = ["attach", "extend", "end", "preview"].contains(kind)
         guard frozen == nil, (background && allowsBackground(kind, project)) || kind == "shell" || kind == "codex" else { return false }
         let canSend = kind == "preview" || (!readOnly && (control || waitingForTerminal))
@@ -1660,7 +1698,11 @@ final class Link: ObservableObject {
         }
         commandStarted = .now
         sending = true
-        var message = ["launch": kind, "project": project, "target": target]
+        var message: [String: Any] = ["launch": kind, "project": project, "target": target]
+        if let profile {
+            message["codexProfile"] = profile.id
+            if profile.full { message["confirmFull"] = true }
+        }
         if let window { message["window"] = window.id }
         send(message, on: ws)
         return true
@@ -3572,6 +3614,7 @@ final class Link: ObservableObject {
                         }
                         self.updateBackground(reply["backgroundSessions"] as? [[String: String]] ?? [])
                         self.updateWindows(reply["windows"] as? [[String: String]] ?? [])
+                        self.updateCodexProfiles(reply["codexProfiles"] as? [[String: Any]] ?? [])
                         self.projects = (reply["projects"] as? [[String: String]] ?? []).compactMap { row in
                             guard let key = row["id"], let path = row["name"] else { return nil }
                             return Project(id: key, name: path)
@@ -3647,6 +3690,7 @@ final class Link: ObservableObject {
                     }
                 }
                 if let ok = reply["accepted"] as? Bool {
+                    self.recordCodexLaunch(reply)
                     if self.handoff != nil {
                         self.completeHandoff(ok)
                         self.receive(on: ws)
@@ -4515,6 +4559,7 @@ final class Link: ObservableObject {
         events = []
         notice = nil
         projects = []
+        codexProfiles = []
         sharedWindows = []
         updateBackground([])
         panes = []

@@ -529,7 +529,7 @@ final class MenuTests: XCTestCase {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
         XCUIDevice.shared.orientation = .landscapeLeft
         defer { XCUIDevice.shared.orientation = .portrait }
-        let app = launch(["-ProjectPicker"])
+        let app = launch(["-ProjectPicker", "-CodexProfiles", "-LastCodex"])
         let add = app.buttons["pane.newTerminal"].firstMatch
         XCTAssertTrue(add.waitForExistence(timeout: 4))
         add.tap()
@@ -538,6 +538,14 @@ final class MenuTests: XCTestCase {
         project.tap()
         XCTAssertTrue(app.buttons["启动 Codex"].firstMatch.waitForExistence(timeout: 3))
         XCTAssertTrue(app.buttons["新建终端"].firstMatch.exists)
+        app.buttons["启动 Codex"].firstMatch.tap()
+        let full = app.buttons["代理 8123 · 完全访问"].firstMatch
+        XCTAssertTrue(full.waitForExistence(timeout: 4))
+        XCTAssertTrue(full.isSelected)
+        app.buttons["启动 Codex"].firstMatch.tap()
+        XCTAssertTrue(app.alerts.buttons["确认启动"].firstMatch.waitForExistence(timeout: 3))
+        app.alerts.buttons["取消"].firstMatch.tap()
+        XCTAssertTrue(full.isSelected)
     }
 
     func testNarrowPad() throws {
@@ -653,6 +661,31 @@ final class MenuTests: XCTestCase {
         app.buttons["结束…"].firstMatch.tap()
         XCTAssertTrue(app.buttons["结束终端及其进程"].firstMatch.waitForExistence(timeout: 3))
         XCTAssertTrue(app.staticTexts["未保存的工作可能丢失。"].firstMatch.exists)
+    }
+
+    func testCodexProfiles() {
+        let app = launch(["-ProjectPicker", "-OpenWindows", "-CodexProfiles"])
+        let row = app.buttons["window.start.east"].firstMatch
+        if !row.waitForExistence(timeout: 1) {
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Piano")).firstMatch.tap()
+        }
+        XCTAssertTrue(row.waitForExistence(timeout: 4))
+        if !row.isHittable { app.swipeUp() }
+        row.tap()
+        let start = app.buttons["启动 Codex"].firstMatch
+        XCTAssertTrue(start.waitForExistence(timeout: 3))
+        start.tap()
+        let full = app.buttons["代理 8123 · 完全访问"].firstMatch
+        XCTAssertTrue(full.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["默认启动（不套用预设）"].firstMatch.isSelected)
+        full.tap()
+        XCTAssertTrue(full.isSelected)
+        start.tap()
+        XCTAssertTrue(app.alerts.buttons["确认启动"].firstMatch.waitForExistence(timeout: 3))
+        app.alerts.buttons["取消"].firstMatch.tap()
+        XCTAssertTrue(full.isSelected)
+        app.buttons["代理 8123 · 默认权限"].firstMatch.tap()
+        XCTAssertFalse(full.isSelected)
     }
 
     func testOpenWindows() {

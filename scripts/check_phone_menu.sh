@@ -199,6 +199,17 @@ extension Link {
             current = venue
             computers = [venue]
             projects = [Project(id: "studio", name: "/Samples/Studio")]
+            if ProcessInfo.processInfo.arguments.contains("-CodexProfiles") {
+                updateCodexProfiles([["id":"studio-a", "port":"8123", "full":false],
+                                     ["id":"studio-b", "port":"8123", "full":true]])
+                recordCodexLaunch(["accepted":true, "created":"hall", "codexProfile":""])
+                precondition(lastCodexProfile == nil)
+                if ProcessInfo.processInfo.arguments.contains("-LastCodex") {
+                    recordCodexLaunch(["accepted":true, "created":"hall", "codexProfile":"studio-b"])
+                    recordCodexLaunch(["accepted":false, "created":"hall", "codexProfile":"studio-a"])
+                    precondition(lastCodexProfile?.id == "studio-b")
+                }
+            }
             if ProcessInfo.processInfo.arguments.contains("-OpenWindows") {
                 updateWindows([["id":"east","name":"Concert","project":"studio"],
                                ["id":"west","name":"Concert","project":""]])

@@ -301,6 +301,9 @@ def test_remember_reconnect_reopen_and_revoke(share):
     port = dialog.server.serverPort()
     dialog.control.setChecked(True)
     dialog.share_presets.setChecked(True)
+    dialog.launch.setChecked(True)
+    dialog.codex_profiles.setChecked(True)
+    dialog.codex_full.setChecked(True)
     client.abort()
     wait_for(lambda: dialog.phone is None)
     bad, bad_replies = connect(dialog, {"resume": "invalid"})
@@ -323,6 +326,9 @@ def test_remember_reconnect_reopen_and_revoke(share):
     wait_for(lambda: any("screen" in m for m in replies))
     assert replies[-1]["control"]
     assert replies[-1]["presetAccess"] and again.share_presets.isChecked()
+    assert again.codex_profiles.isChecked() and again.codex_full.isChecked()
+    again.launch.setChecked(False)
+    assert not again.codex_profiles.isChecked() and not again.codex_full.isChecked()
     assert not again.isVisible()
     mobile.show_pairing(owner)
     assert again.isVisible()
@@ -728,10 +734,14 @@ def test_new_invitation_does_not_inherit_remembered_access(share):
     saved.control.click()
     saved.launch.click()
     saved.share_presets.click()
+    saved.codex_profiles.click()
+    saved.codex_full.click()
+    assert saved.codex_full.isChecked()
     assert all(saved.settings().values())
     saved.start.click()
     assert not any(saved.settings().values()) and not saved.control.isEnabled()
     assert not saved.share_presets.isChecked()
+    assert not saved.codex_profiles.isChecked() and not saved.codex_full.isChecked()
     assert all(json.loads(path.read_text())["settings"].values())
     assert saved.device_file != path and not saved.remember.isHidden() and saved.revoke.isHidden()
     saved.reject()
@@ -3738,8 +3748,90 @@ def test_window_folder_alias_and_scope(share, tmp_path):
     assert not dialog.window_rows(True)[0]["project"]
 
 
-@pytest.mark.parametrize("kind", ["shell", "codex"])
-def test_native_window_picker_starts_in_authorized_window(share, tmp_path, monkeypatch, kind):
+@pytest.mark.parametrize("steps", [
+    ["pkill codex"], ["codex; echo 1"], ["codex --no-sandbox"], ["zsh", "echo hi", "codex"],
+    ["export http_proxy=http://localhost:8123", "codex"],
+    ["export http_proxy=http://localhost:99999", "export https_proxy=http://localhost:99999", "codex"],
+    ["export http_proxy=http://localhost:8123", "export https_proxy=http://localhost:9123", "codex"],
+    ["export http_proxy=http://localhost:8123;id", "export https_proxy=http://localhost:8123", "codex"],
+    ["codex", None], [], ["codex"], ["codex\n--sandbox danger-full-access --ask-for-approval on-request"],
+])
+def test_codex_profile_excludes_unrecognized_recipes(steps):
+    assert mobile.codex_profile({"commands": steps}) is None
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX proxy environment")
+def test_codex_proxy_without_full_access(share):
+    dialog, _ = share
+    proxy = "http://localhost:8123"
+    preset = {"commands": ["export http_proxy=" + proxy, "export https_proxy=" + proxy, "codex"]}
+    dialog.parent().presets = [preset, preset]
+    dialog.control.setChecked(True)
+    dialog.launch.setChecked(True)
+    dialog.codex_profiles.setChecked(True)
+    assert not dialog.codex_full.isChecked()
+    (profile, env, flags), = dialog.codex_options().values()
+    assert profile["port"] == "8123" and profile["full"] is False
+    assert env == {"http_proxy": proxy, "https_proxy": proxy} and flags == []
+    dialog.control.setChecked(False)
+    assert not dialog.codex_options()
+
+
+def test_codex_project_launch_permissions(share, tmp_path, monkeypatch):
+    dialog, _, phone, frames, _ = idle_share(share)
+    try:
+        folder = tmp_path.resolve()
+        full = "codex --sandbox danger-full-access --ask-for-approval on-request"
+        owner = dialog.parent()
+        owner.presets = [{"name": "Private label", "commands": ["zsh", full]}]
+        monkeypatch.setattr("local_ai_cli.executable", lambda _: "sample-cli")
+        monkeypatch.setattr("local_ai_cli.interactive_command", lambda _: ["sample-cli"])
+        dialog.control.setChecked(True)
+        dialog.launch.setChecked(True)
+        dialog.add_project(folder)
+        dialog.refresh_if_active()
+        wait_for(lambda: frames[-1].get("projects"))
+        project = next(k for k, v in dialog.projects.items() if v == folder)
+        assert not frames[-1].get("codexProfiles")
+        dialog.codex_profiles.setChecked(True)
+        assert not dialog.codex_options()
+        dialog.codex_full.setChecked(True)
+        wait_for(lambda: frames[-1].get("codexProfiles"))
+        profile, = frames[-1]["codexProfiles"]
+        assert profile == {"id": profile["id"], "port": "", "full": True}
+        request = dict(target=dialog.selected, launch="codex", project=project, codexProfile=profile["id"])
+        launches = []
+        monkeypatch.setattr(dialog, "open_phone_tab", lambda *args, **kw: launches.append(args[4]))
+
+        def denied(**kwargs):
+            frames.clear()
+            phone.sendTextMessage(json.dumps(dict(request, **kwargs)))
+            wait_for(lambda: any(m.get("accepted") is False for m in frames))
+            assert not launches
+
+        denied()
+        denied(confirmFull=1)
+        denied(confirmFull=True, launch="shell")
+        denied(confirmFull=True, codexProfile="unknown")
+        denied(confirmFull=True, command="echo")
+        dialog.codex_full.setChecked(False)
+        denied(confirmFull=True)
+        dialog.codex_full.setChecked(True)
+        owner.presets[0]["commands"] = ["codex"]
+        denied(confirmFull=True)
+        owner.presets[0]["commands"] = [full]
+        phone.sendTextMessage(json.dumps(dict(request, confirmFull=True)))
+        wait_for(lambda: launches)
+        assert launches == [["sample-cli", *full.split()[1:]]]
+    finally:
+        dialog.reject()
+
+
+@pytest.mark.parametrize("kind,profile", [
+    ("shell", False), ("codex", False),
+    pytest.param("codex", True, marks=pytest.mark.skipif(os.name != "posix", reason="POSIX proxy environment")),
+])
+def test_native_window_picker_starts_in_authorized_window(share, tmp_path, monkeypatch, kind, profile):
     """Exercise the actual navigator, consent dialog, loopback protocol and PTY."""
     from pathlib import Path
     from PyQt6.QtCore import QTimer
@@ -3813,16 +3905,27 @@ def test_native_window_picker_starts_in_authorized_window(share, tmp_path, monke
                 wait_for(lambda: any("Node.js" in f.get("reason", "") for f in frames))
                 assert destination.tab_widget.count() == 1
                 node = tools / "node"
-                node.write_text('#!/bin/sh\nprintf ready > music-ready\nexec /bin/cat\n')
+                node.write_text('#!/bin/sh\nshift\nprintf "%s\\n" "$http_proxy" "$https_proxy" "$@" > music-ready\nexec /bin/cat\n')
                 node.chmod(0o755)
             initial_path = os.environ.get("PATH")
-        phone.sendTextMessage(json.dumps(dict(launch=kind, target=dialog.selected,
-                                              window=selected["id"], project=selected["project"])))
+        request = dict(launch=kind, target=dialog.selected, window=selected["id"], project=selected["project"])
+        if profile:
+            proxy = "http://127.0.0.1:8123/"
+            full = "codex --sandbox danger-full-access --ask-for-approval on-request"
+            dialog.parent().presets = [{"commands": ["zsh", "export http_proxy=" + proxy, "export https_proxy=" + proxy, full]}]
+            dialog.codex_profiles.setChecked(True)
+            dialog.codex_full.setChecked(True)
+            wait_for(lambda: frames[-1].get("codexProfiles"))
+            request.update(codexProfile=frames[-1]["codexProfiles"][0]["id"], confirmFull=True)
+        phone.sendTextMessage(json.dumps(request))
         wait_for(lambda: any(f.get("created") for f in frames))
         actual, child, _ = dialog.targets[dialog.selected]
         assert actual is destination and child.is_running()
         if kind == "codex":
             wait_for(lambda: (tmp_path / "Workshop" / "music-ready").exists())
+            if profile:
+                assert (tmp_path / "Workshop" / "music-ready").read_text().splitlines() == [proxy, proxy, *full.split()[1:]]
+                assert next(f for f in frames if f.get("created"))["codexProfile"] == request["codexProfile"]
             assert os.environ.get("PATH") == initial_path
             assert child.is_running()
         assert Path(child._working_dir).resolve() == (tmp_path / "Workshop").resolve()
