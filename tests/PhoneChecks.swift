@@ -436,9 +436,43 @@ extension Link {
         }
     }
 
+    private func checkPaddedTable(_ surface: TerminalSurface.Surface) {
+        let rule = "  " + String(repeating: "─", count: 32) + "  " + String(repeating: "─", count: 35)
+        let rows = ["   书名" + String(repeating: " ", count: 30) + "借阅状态",
+                    "   月亮🌙" + String(repeating: " ", count: 28) + "周末可借",
+                    "   森林里的故事" + String(repeating: " ", count: 22) + "归还期限为下周三"]
+        let source = (rows + ["› "]).joined(separator: "\n" + rule + "\n")
+        let color = (source as NSString).range(of: "周末")
+        for width: CGFloat in [365, 240, 365] {
+            surface.frame.size = CGSize(width: width, height: 640)
+            surface.render(source, colors: [[color.location, 2, 0xff9900, -1]], cursor: source.utf16.count,
+                           size: 14, holdCaret: false, width: width)
+            surface.layoutIfNeeded()
+            let view = surface.output
+            let text = view.text! as NSString
+            let layout = view.layoutManager
+            layout.ensureLayout(for: view.textContainer)
+            func box(_ word: String) -> CGRect {
+                let glyph = layout.glyphIndexForCharacter(at: text.range(of: word).location)
+                return layout.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: view.textContainer)
+            }
+            let value = box("周末")
+            precondition(abs(box("月亮").midY - value.midY) < 1)
+            precondition(abs(box("借阅").minX - value.minX) < 1 && abs(box("归还").minX - value.minX) < 1)
+            precondition(box("三").maxX <= width && abs(box("三").midY - box("归还").midY) < 1)
+            let hit = surface.mouseHit(at: CGPoint(x: value.midX, y: value.midY), screen: source)
+            precondition(hit?.row == 2 && hit?.offset == 35)
+            precondition(view.originalSelection(NSRange(location: 0, length: text.length)) == source)
+            precondition(view.textStorage.attribute(.foregroundColor, at: text.range(of: "周末").location,
+                                                     effectiveRange: nil) as? UIColor == TerminalColors.color(0xff9900))
+            precondition(surface.bar.frame.minY == view.caretRect(for: view.endOfDocument).minY)
+        }
+    }
+
     private func checkNarrowReader(_ surface: TerminalSurface.Surface) {
-        let divider = String(repeating: "─", count: 32) + "  " + String(repeating: "─", count: 18)
-        let pair = "月亮🌙" + String(repeating: " ", count: 28) + "周末开放"
+        let divider = String(repeating: "─", count: 32) + "  " + String(repeating: "─", count: 40)
+        let detail = "周末开放，读者可在服务台领取本月新书目录"
+        let pair = "月亮🌙" + String(repeating: " ", count: 28) + detail
         let many = String(repeating: "──────────────  ", count: 2) + "──────────────────"
         let code = "~~~\nlet titles = shelf.availableBooks.map { $0.title }\n~~~"
         let grid = "Book            Kind            Shelf\n" + many + "\nFerns           Field guide     East"
@@ -460,7 +494,7 @@ extension Link {
             }
             let display = view.text! as NSString
             precondition(display.contains("月亮🌙\n周末开放") && display.hasSuffix(footer))
-            precondition(view.originalSelection(display.range(of: "月亮🌙\n周末开放")) == pair)
+            precondition(view.originalSelection(display.range(of: "月亮🌙\n" + detail)) == pair)
             let stackedHit = tap("周末", in: view)
             precondition(stackedHit?.row == 2 && stackedHit?.offset == 32 && stackedHit?.line == pair)
             precondition(view.originalSelection(display.range(of: "月亮🌙")) == "月亮🌙")
@@ -1092,6 +1126,8 @@ extension Link {
         surface.layoutIfNeeded()
         let firstLabel = (table as NSString).range(of: "星云").location
         precondition((surface.output.textStorage.attribute(.font, at: firstLabel, effectiveRange: nil) as? UIFont)?.pointSize == 14)
+        stage("padded two-column table")
+        checkPaddedTable(surface)
         stage("narrow reader")
         checkNarrowReader(surface)
         stage("read only and preview")

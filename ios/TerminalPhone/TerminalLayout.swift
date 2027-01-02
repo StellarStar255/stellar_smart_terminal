@@ -4,6 +4,8 @@ import UIKit
 // so a space in a label or a double-width grapheme cannot split a field.
 struct TerminalLayout {
     var stacked = [Int: String]()
+    var paired = [Int: (text: String, scale: CGFloat)]()
+    var dividers = IndexSet()
     var horizontal = [Range<Int>]()
     var protected = IndexSet()
     var rules = IndexSet()
@@ -40,7 +42,7 @@ struct TerminalLayout {
             let left = rule.distance(from: rule.startIndex, to: parts[0].endIndex)
             let right = rule.distance(from: rule.startIndex, to: parts[1].startIndex)
             let indent = rule.prefix(while: { $0 == " " })
-            var fields = [Int: String]()
+            var fields = [Int: (label: String, value: String, cells: Int)]()
             func member(_ j: Int) -> Bool {
                 guard rows.indices.contains(j), !protected.contains(j) else { return false }
                 let line = rows[j]
@@ -58,7 +60,7 @@ struct TerminalLayout {
                 let a = line[..<split].trimmingCharacters(in: CharacterSet(charactersIn: " "))
                 let b = line[split...].trimmingCharacters(in: CharacterSet(charactersIn: " "))
                 guard !a.isEmpty, !b.isEmpty else { return false }
-                fields[j] = a + "\n" + b
+                fields[j] = (a, b, a.reduce(0) { $0 + TerminalGrid.cells($1) })
                 return true
             }
             var first = i, end = i + 1
@@ -73,11 +75,29 @@ struct TerminalLayout {
             let saved = CGFloat(indent.count + right - left - 1) / 2
             let widest = CGFloat(lengths[block].max() ?? 0)
             let canCompact = dash == "─" && widest == CGFloat(lengths[i])
+            if parts.count == 2 && widest > capacity {
+                for j in block where rows[j] == rule { dividers.insert(j) }
+            }
             guard (canCompact ? (widest - saved) * 0.8 : widest) > capacity else { continue }
-            if parts.count == 2 {
-                stacked.merge(fields) { old, _ in old }
-            } else {
+            guard parts.count == 2 else {
                 horizontal.append(block)
+                continue
+            }
+            // Desktop rules include unused cell padding. Fit the actual content
+            // of both columns as a unit, including results wider than the header.
+            let labelWidth = fields.values.map(\.cells).max() ?? 0
+            let valueWidth = fields.values.map { field in
+                field.value.reduce(0) { $0 + TerminalGrid.cells($1) }
+            }.max() ?? 0
+            let stride = labelWidth + 2
+            let ratio = min(1, capacity / CGFloat(stride + valueWidth))
+            for (row, field) in fields {
+                if ratio >= 0.85 {
+                    let gap = String(repeating: " ", count: stride - field.cells)
+                    paired[row] = (field.label + gap + field.value, ratio)
+                } else {
+                    stacked[row] = field.label + "\n" + field.value
+                }
             }
         }
     }

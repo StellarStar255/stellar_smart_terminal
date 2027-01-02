@@ -582,7 +582,7 @@ struct TerminalSurface: UIViewRepresentable {
                 }
                 let panels = IndexSet(rowColors.keys)
                 let plan = TerminalLayout(rows, capacity: ((width ?? 0) - 3) / advance, cursor: cursor, panels: panels)
-                let (display, mapped, breaks) = TerminalColumns.fit(rows, plan: plan, cursor: cursor, width: (width ?? 0) - 2) {
+                let (display, mapped, breaks, pairedScales) = TerminalColumns.fit(rows, plan: plan, cursor: cursor, width: (width ?? 0) - 2) {
                     CGFloat($0.reduce(0) { $0 + TerminalGrid.cells($1) }) * advance
                 }
                 insertedBreaks = breaks
@@ -594,7 +594,7 @@ struct TerminalSurface: UIViewRepresentable {
                 let styled = NSMutableAttributedString(string: display, attributes: [
                     .font: font, .foregroundColor: UIColor(white: 0.92, alpha: 1), .paragraphStyle: style
                 ])
-                TerminalGrid.apply(to: styled, font: font, width: width, style: style)
+                TerminalGrid.apply(to: styled, font: font, width: width, style: style, pairedScales: pairedScales)
                 TerminalColors.apply(colors, source: text, to: styled)
                 arrange(plan, text: styled, style: style, font: font)
                 output.original = text
@@ -619,9 +619,14 @@ struct TerminalSurface: UIViewRepresentable {
             var old = blocks
             blocks.removeAll(keepingCapacity: true)
             defer { for block in old { block.view.removeFromSuperview() } }
+            dividers = plan.dividers
             guard !plan.rules.isEmpty || !plan.horizontal.isEmpty else { return }
             let clipped = style.mutableCopy() as! NSMutableParagraphStyle
             clipped.lineBreakMode = .byClipping
+            let separator = clipped.mutableCopy() as! NSMutableParagraphStyle
+            separator.lineSpacing = 0
+            separator.minimumLineHeight = 8
+            separator.maximumLineHeight = 8
             let value = style.mutableCopy() as! NSMutableParagraphStyle
             value.lineBreakMode = .byWordWrapping
             value.firstLineHeadIndent = 14
@@ -648,11 +653,11 @@ struct TerminalSurface: UIViewRepresentable {
             for i in plan.rules {
                 let span = range(i..<(i + 1))
                 text.addAttribute(.paragraphStyle, value: clipped, range: span)
-                if plan.stacked[i - 1] != nil || plan.stacked[i + 1] != nil {
-                    let tint = text.attribute(.foregroundColor, at: span.location, effectiveRange: nil) as? UIColor
-                    text.addAttributes([.foregroundColor: UIColor.clear,
-                                        .strikethroughStyle: NSUnderlineStyle.single.rawValue,
-                                        .strikethroughColor: (tint ?? .white).withAlphaComponent(0.35)], range: span)
+                if dividers.contains(i) {
+                    // Keep the original rule for selection and offsets. Draw a single
+                    // hairline independent of its spaces, length and font fallback.
+                    text.addAttributes([.foregroundColor: UIColor.clear, .paragraphStyle: separator,
+                                        .backgroundColor: UIColor.clear], range: span)
                 }
             }
             for rows in plan.horizontal {
@@ -680,6 +685,7 @@ struct TerminalSurface: UIViewRepresentable {
         // even for plain text. Only keep solid layers for actual colored bands.
         private var panelSize: CGSize?
         private var bands: [CALayer] = []
+        private var dividers = IndexSet()
 
         private func layoutPanels() {
             guard panelSize != bounds.size else { return }
@@ -706,14 +712,21 @@ struct TerminalSurface: UIViewRepresentable {
                 bands[count].frame = CGRect(x: 0, y: top, width: bounds.width, height: bottom - top)
                 count += 1
             }
-            guard !rowColors.isEmpty else { return }
+            guard !rowColors.isEmpty || !dividers.isEmpty else { return }
             let layout = output.layoutManager
             layout.ensureLayout(for: output.textContainer)
             var row = 0
             var line = 0
             var start = 0
             func fill(until end: Int) {
-                guard let color = rowColors[row], end > start else { return }
+                guard end > start else { return }
+                if dividers.contains(row) {
+                    let glyph = layout.glyphIndexForCharacter(at: start)
+                    let y = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).midY.rounded()
+                    paint(UIColor(white: 1, alpha: 0.16), from: y, to: y + 0.5)
+                    return
+                }
+                guard let color = rowColors[row] else { return }
                 let first = layout.glyphIndexForCharacter(at: start)
                 let last = layout.glyphIndexForCharacter(at: end - 1)
                 let top = layout.lineFragmentRect(forGlyphAt: first, effectiveRange: nil).minY
@@ -837,7 +850,7 @@ enum TerminalGrid {
     }
 
     static func apply(to text: NSMutableAttributedString, font: UIFont, width: CGFloat?,
-                      style: NSParagraphStyle) {
+                      style: NSParagraphStyle, pairedScales: [Int: CGFloat]) {
         let rows = text.string.components(separatedBy: "\n")
         let advance = (" " as NSString).size(withAttributes: [.font: font]).width
         var grid = codeRows(rows)
@@ -893,6 +906,11 @@ enum TerminalGrid {
                     if saved > 0 && ratio >= 0.8 { compact[member] = padding }
                 }
             }
+        }
+        for (row, scale) in pairedScales {
+            grid.insert(row)
+            scales[row] = scale
+            compact[row] = nil
         }
         var offset = 0
         let prose = style.mutableCopy() as! NSMutableParagraphStyle
@@ -952,10 +970,10 @@ enum TerminalGrid {
 // copying and translate the desktop UTF-16 caret past any replaced padding.
 enum TerminalColumns {
     static func fit(_ source: [String], plan: TerminalLayout, cursor: Int?, width: CGFloat,
-                    measure: (String) -> CGFloat) -> (String, Int?, IndexSet) {
+                    measure: (String) -> CGFloat) -> (String, Int?, IndexSet, [Int: CGFloat]) {
         var rows = source
         let space = measure(" ")
-        guard width > 0, space > 0 else { return (source.joined(separator: "\n"), cursor, []) }
+        guard width > 0, space > 0 else { return (source.joined(separator: "\n"), cursor, [], [:]) }
         let columns = rows.enumerated().map { i, line -> (step: Int, fields: [String])? in
             guard !plan.protected.contains(i), line.first != " ", !line.contains("───"), line.contains("  ") else { return nil }
 
@@ -986,6 +1004,7 @@ enum TerminalColumns {
         var index = 0
         var original = 0
         var inserted = IndexSet()
+        var pairedScales = [Int: CGFloat]()
         var mapped = cursor
         while index < rows.count {
             let first = index
@@ -998,8 +1017,10 @@ enum TerminalColumns {
             let block = rows[first..<index]
             let length = block.reduce(0) { $0 + $1.utf16.count + 1 }
             defer { original += length }
-            if let line = plan.stacked[first] {
-                inserted.insert(first + inserted.count)
+            if let line = plan.paired[first]?.text ?? plan.stacked[first] {
+                let displayedRow = first + inserted.count
+                if let pair = plan.paired[first] { pairedScales[displayedRow] = pair.scale }
+                else { inserted.insert(displayedRow) }
                 if let cursor, cursor > original {
                     mapped = mapped.map { $0 + line.utf16.count - rows[first].utf16.count }
                 }
@@ -1034,7 +1055,7 @@ enum TerminalColumns {
                 rows[i] = line
             }
         }
-        return (rows.joined(separator: "\n"), mapped, inserted)
+        return (rows.joined(separator: "\n"), mapped, inserted, pairedScales)
     }
 }
 

@@ -2001,11 +2001,18 @@ struct Console: View {
                     if !landscape && !typeSize.isAccessibilitySize {
                         HStack(spacing: 6) {
                             Circle().fill(link.inputBlocked ? Ink.amber : Ink.live).frame(width: 7, height: 7)
-                            if link.computers.count > 1, let name = link.activeName {
-                                Text(name).lineLimit(1).truncationMode(.middle)
-                            }
-                            Text(accessLabel)
-                            if let activity = link.panes.first(where: { $0.id == link.target })?.activity { Text("·  " + activity) }
+                            let activity = link.panes.first(where: { $0.id == link.target })?.activity
+                            ViewThatFits(in: .horizontal) {
+                                if link.computers.count > 1, let name = link.activeName {
+                                    HStack(spacing: 6) {
+                                        Text(name).lineLimit(1).truncationMode(.middle).frame(minWidth: 64)
+                                        Text(accessLabel).fixedSize()
+                                        if let activity { Text("·  " + activity).fixedSize() }
+                                    }
+                                }
+                                if let activity { Text(accessLabel + " · " + activity) }
+                                Text(accessLabel)
+                            }.lineLimit(1)
                         }.font(.caption).foregroundStyle(Ink.muted)
                     }
                 }
